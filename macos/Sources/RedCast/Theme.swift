@@ -1,24 +1,25 @@
+import Combine
 import SwiftUI
 
 // MARK: - Tokens
 
 /// «Broadcast console»: smoked graphite glass + one on-air tally red. Same values as windows/App.xaml.
 enum Theme {
-    static let glass = Color(hex: 0x121214, opacity: 0.82)   // tint over the blurred desktop
-    static let bgDeep = Color(hex: 0x0C0C0E, opacity: 0.55)  // dock / inset wells
-    static let surface = Color(hex: 0x1C1C20)
-    static let raised = Color(hex: 0x26262B)
+    static let glass = Color(hex: 0x10131A, opacity: 0.82)   // tint over the blurred desktop
+    static let bgDeep = Color(hex: 0x0C1018, opacity: 0.55)  // dock / inset wells
+    static let surface = Color(hex: 0x1C202B)
+    static let raised = Color(hex: 0x2B3140)
     static let hover = Color(hex: 0x303036)
     static let line = Color(hex: 0xFFFFFF, opacity: 0.07)
     static let lineStrong = Color(hex: 0xFFFFFF, opacity: 0.13)
     static let fg = Color(hex: 0xF2F2F4)
-    static let fg2 = Color(hex: 0xA9A9B2)
-    static let fg3 = Color(hex: 0x76767F)
+    static let fg2 = Color(hex: 0xBBC2D2)
+    static let fg3 = Color(hex: 0x9A9FAB)
     static let idle = Color(hex: 0x55555C)
-    static let onFg = Color(hex: 0x121214)
-    static let accent = Color(hex: 0xEE2B36)
-    static let accentSoft = Color(hex: 0xEE2B36, opacity: 0.16)
-    static let accentLine = Color(hex: 0xEE2B36, opacity: 0.55)
+    static let onFg = Color(hex: 0x10131A)
+    static let accent = Color(hex: 0xFF5563)
+    static let accentSoft = Color(hex: 0xFF5563, opacity: 0.16)
+    static let accentLine = Color(hex: 0xFF5563, opacity: 0.55)
     static let positive = Color(hex: 0x3DD68C)
     static let warning = Color(hex: 0xF5B54A)
     static let negative = Color(hex: 0xFF6B6B)
@@ -67,7 +68,7 @@ struct RCButtonStyle: ButtonStyle {
 private struct RCButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let style: RCButtonStyle
-    @State private var hover = false
+    @RCState private var hover = false
     @Environment(\.isEnabled) private var isEnabled
 
     private var fill: Color {
@@ -75,7 +76,7 @@ private struct RCButtonBody: View {
         case .primary: return hover ? .white : Theme.fg
         case .secondary: return hover ? Theme.hover : Theme.raised
         case .ghost: return style.selected ? Theme.hover : (hover ? Theme.raised : .clear)
-        case .live: return hover ? Color(hex: 0xEE2B36, opacity: 0.24) : Theme.accentSoft
+        case .live: return hover ? Color(hex: 0xFF5563, opacity: 0.24) : Theme.accentSoft
         }
     }
 
@@ -176,7 +177,7 @@ struct Tally: View {
     var on: Bool
     var starting = false
     var size: CGFloat = 9
-    @State private var pulse = false
+    @RCState private var pulse = false
 
     var body: some View {
         ZStack {
@@ -247,7 +248,7 @@ struct KeyCap: View {
 
 /// Three dots while the model thinks.
 struct ThinkingDots: View {
-    @State private var phase = 0
+    @RCState private var phase = 0
     private let timer = Timer.publish(every: 0.35, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -274,3 +275,6 @@ struct ElapsedText: View {
         }
     }
 }
+
+// Select the property wrapper on SDKs where @State is also a macro.
+typealias RCState<T> = SwiftUI.State<T>

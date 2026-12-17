@@ -172,6 +172,7 @@ public sealed class Transcriber : IDisposable
     {
         var factory = _factory;
         if (factory == null || samples.Length == 0) return new Recognized("", language);
+        if (!samples.Any(s => Math.Abs(s) > 0.003f)) return new Recognized("", language);   // silence: nothing to decode
         if (samples.Length < 16000)
         {
             var padded = new float[16000];
@@ -227,13 +228,39 @@ public sealed class Transcriber : IDisposable
         return o;
     }
 
+    /// <summary>
+    /// Joins the pieces of one phrase. Neighbouring pieces may both contain the words at the cut:
+    /// «Модель OSI включает» + «OSI включает семь уровней» → «Модель OSI включает семь уровней».
+    /// </summary>
+    public static string JoinPieces(IEnumerable<string> pieces)
+    {
+        var words = new List<string>();
+        static string Key(string w) => w.ToLowerInvariant().Trim(PunctuationChars);
+        foreach (var piece in pieces)
+        {
+            var next = piece.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            int overlap = Math.Min(10, Math.Min(words.Count, next.Length));
+            while (overlap >= 2)
+            {
+                var prefix = next.Take(overlap).Select(Key).ToList();
+                var suffix = words.Skip(words.Count - overlap).Select(Key);
+                if (prefix.SequenceEqual(suffix) && string.Concat(prefix).Length >= 7 && prefix.All(w => !w.Any(char.IsDigit))) break;
+                overlap--;
+            }
+            words.AddRange(next.Skip(overlap < 2 ? 0 : overlap));
+        }
+        return CollapseRepeats(string.Join(" ", words));
+    }
+
+    static readonly char[] PunctuationChars = ".,!?;:…«»\"'()-—–".ToCharArray();
+
     /// <summary>«и так далее, и так далее, и так далее…» → once. Whisper loops on unclear audio.</summary>
     public static string CollapseRepeats(string text)
     {
         var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
         if (words.Count < 6) return text;
         int n = 1;
-        while (n <= words.Count / 3)
+        while (n <= Math.Min(16, words.Count / 3))
         {
             bool changed = false;
             int i = 0;
@@ -245,7 +272,8 @@ public sealed class Transcriber : IDisposable
                         if (!string.Equals(words[a + k], words[b2 + k], StringComparison.OrdinalIgnoreCase)) return false;
                     return true;
                 }
-                if (Same(i, i + n) && Same(i + n, i + 2 * n))
+                // Numbers repeat for real («1 1 1»): never collapse them.
+                if (Same(i, i + n) && Same(i + n, i + 2 * n) && !words.Skip(i).Take(n).Any(w => w.Any(char.IsDigit)))
                 {
                     int j = i + n;
                     while (j + n <= words.Count && Same(i, j)) j += n;
@@ -280,7 +308,8 @@ public sealed class Transcriber : IDisposable
         var t = text.ToLowerInvariant();
         var core = t.Trim().Trim('.', ',', '!', '?', '…', ' ');
         if (core.Length == 0 || PhantomExact.Contains(core)) return true;
-        if (Phantom.Any(t.Contains)) return true;
+        // A real question may contain «субтитры» or «музыка».
+        if (!t.Contains('?') && core.Length < 90 && Phantom.Any(p => t.TrimStart().StartsWith(p))) return true;
         return t.All(c => char.IsPunctuation(c) || char.IsWhiteSpace(c));
     }
 

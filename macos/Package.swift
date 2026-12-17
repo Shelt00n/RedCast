@@ -16,5 +16,6 @@ let package = Package(
             ],
             path: "Sources/RedCast"
         ),
+        .testTarget(name: "RedCastTests", dependencies: ["RedCast"], path: "Tests/RedCastTests"),
     ]
 )

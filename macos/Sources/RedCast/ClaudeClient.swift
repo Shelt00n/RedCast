@@ -7,6 +7,7 @@ struct LLMRequest {
     var model: String
     var effort: String
     var fastMode: Bool
+    var onModel: (@MainActor (String, String) -> Void)? = nil
 
     var contentBlocks: [[String: Any]] {
         var blocks: [[String: Any]] = []

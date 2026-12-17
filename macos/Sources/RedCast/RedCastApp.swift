@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 @main
@@ -43,6 +44,8 @@ struct RedCastApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A CLI that exits before reading stdin should surface a write error.
+        signal(SIGPIPE, SIG_IGN)
         if let i = CommandLine.arguments.firstIndex(of: "--bench"), i + 1 < CommandLine.arguments.count {
             let folder = URL(fileURLWithPath: CommandLine.arguments[i + 1])
             Task { @MainActor in
@@ -73,7 +76,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             OverlayController.applyDockPolicy()
             OverlayController.shared.show()
             HotKeyStore.shared.registerAll()
-            Task { await AppState.shared.loadSpeechModel() }
+            if let reset = PermissionReset.completed(in:CommandLine.arguments) {
+                DispatchQueue.main.async { reset.didRestart() }
+            }
+            if Transcriber.localFolder(for: AppSettings.shared.whisperModel) != nil {
+                Task { await AppState.shared.loadSpeechModel() }
+            }
             AppState.shared.prewarmLLM()
             Task { await AppState.shared.checkForUpdates(silent: true) }
             Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in
@@ -93,7 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
+            AppState.shared.stopAnswer()
+            AppState.shared.screen.stop()
             AppState.shared.stop()
+            CodexPool.shared.shutdown()
             AppState.shared.cliClient.shutdown()
         }
     }

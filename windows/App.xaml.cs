@@ -70,7 +70,8 @@ public partial class App : Application
         _window = new MainWindow();
         _window.Show();
         CreateTray();
-        _ = AppState.Shared.LoadSpeechModel();
+        // Whisper loads at start only if it is already on disk; otherwise on the first listening.
+        if (Transcriber.IsDownloaded(settings.WhisperModel)) _ = AppState.Shared.LoadSpeechModel();
         AppState.Shared.PrewarmLLM();
         _ = AppState.Shared.CheckForUpdates(silent: true);
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromHours(6) };

@@ -20,7 +20,9 @@ struct VoiceDetector {
     /// `adapt` — let quiet frames move the noise floor (only while nobody is talking).
     mutating func isSpeech(_ frame: ArraySlice<Float>, adapt: Bool) -> Bool {
         let rms = Self.rms(frame)
-        let speech = rms > max(noiseFloor * 3.0, 0.004)
+        // A lower release threshold keeps quiet syllables after the onset.
+        let threshold = adapt ? max(noiseFloor * 2.85, 0.0032) : max(noiseFloor * 2.0, 0.0022)
+        let speech = rms > threshold
         if !speech && adapt { noiseFloor = noiseFloor * 0.97 + rms * 0.03 }
         return speech
     }
@@ -29,12 +31,12 @@ struct VoiceDetector {
 /// Cuts a long phrase into pieces at natural pauses, so each piece is recognised while
 /// the person is still talking. When they stop, only the short tail is left to recognise.
 struct ChunkTracker {
-    /// A pause this long (360 ms) inside a phrase is a good cut point.
-    var pauseFrames = 12
-    /// Only cut once the piece has this much voice (1.8 s): tiny pieces recognise worse.
-    var minVoicedFrames = 60
+    /// A pause this long (300 ms) inside a phrase is a good cut point.
+    var pauseFrames = 10
+    /// Only cut once the piece has this much voice (1.5 s): tiny pieces recognise worse.
+    var minVoicedFrames = 50
     /// Never let a piece grow past this, even without a pause.
-    var maxPieceSamples = sampleRate * 24
+    var maxPieceSamples = sampleRate * 13
 
     private(set) var pieceStart = 0
     private(set) var voicedFrames = 0
@@ -100,9 +102,9 @@ final class SpeechSegmenter: @unchecked Sendable {
     var onDiscard: (@Sendable (Int) -> Void)?
 
     private let preRollFrames = 10               // keep 300 ms before speech onset
-    private let minSpeechMs = 250.0
+    private let minSpeechMs = 210.0
     private let maxUtteranceSamples = sampleRate * 90
-    private let partialEverySamples = 21_000     // live caption every ~1.3 s
+    private let partialEverySamples = 16_000     // live caption every second
     private let partialWindowSamples = sampleRate * 8
 
     private var detector = VoiceDetector()
@@ -119,6 +121,7 @@ final class SpeechSegmenter: @unchecked Sendable {
     private var utteranceID = 0
 
     func reset() {
+        detector = VoiceDetector()
         pending.removeAll()
         preRoll.removeAll()
         utterance.removeAll()
@@ -239,7 +242,7 @@ final class ManualRecorder: @unchecked Sendable {
     var onPiece: (@Sendable (Int, [Float]) -> Void)?
 
     private let prerollSamples = 24_000
-    private let partialEverySamples = 21_000
+    private let partialEverySamples = 16_000
     private var preroll: [Float] = []
     private var pending: [Float] = []
     private var buffer: [Float] = []
@@ -248,6 +251,7 @@ final class ManualRecorder: @unchecked Sendable {
     private var detector = VoiceDetector()
     private var tracker = ChunkTracker()
     private var recordingID = 0
+    private var hasSent = false
 
     func append(_ samples: [Float]) {
         pending.append(contentsOf: samples)
@@ -260,7 +264,7 @@ final class ManualRecorder: @unchecked Sendable {
     }
 
     private func process(_ frame: ArraySlice<Float>) {
-        let isSpeech = detector.isSpeech(frame, adapt: true)
+        let isSpeech = detector.isSpeech(frame, adapt: !recording)
         guard recording else {
             preroll.append(contentsOf: frame)
             if preroll.count > prerollSamples { preroll.removeFirst(preroll.count - prerollSamples) }
@@ -273,6 +277,9 @@ final class ManualRecorder: @unchecked Sendable {
             tracker.didCut(at: cut)
             sincePartial = 0
             onPiece?(recordingID, piece)
+            hasSent = true
+            buffer.removeFirst(cut)
+            tracker.reset()
         } else if sincePartial >= partialEverySamples {
             sincePartial = 0
             if buffer.count - tracker.pieceStart >= sampleRate {
@@ -284,6 +291,7 @@ final class ManualRecorder: @unchecked Sendable {
     /// Starts a recording with the given id (pieces and captions carry it).
     func start(id: Int) {
         recordingID = id
+        hasSent = false
         buffer = preroll + pending
         pending.removeAll()
         preroll.removeAll()
@@ -299,7 +307,7 @@ final class ManualRecorder: @unchecked Sendable {
         pending.removeAll()
         let start = tracker.pieceStart
         let tail = start < buffer.count ? Array(buffer[start...]) : []
-        let piecesSent = start > 0
+        let piecesSent = hasSent
         // Without pieces the whole recording is the tail: always recognise it.
         let hasVoice = !piecesSent || tracker.tailHasVoice
         buffer.removeAll()
@@ -309,6 +317,9 @@ final class ManualRecorder: @unchecked Sendable {
 
     func cancel() {
         recording = false
+        detector = VoiceDetector()
+        preroll.removeAll()
+        pending.removeAll()
         buffer.removeAll()
         tracker.reset()
     }

@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import AVFoundation
 import SwiftUI
@@ -14,7 +15,7 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
 /// `sharingType = .none` asks macOS to exclude it from screen sharing / recording.
 final class OverlayPanel: NSPanel {
     static let normalMinSize = NSSize(width: 380, height: 340)
-    static let defaultSize = NSSize(width: 480, height: 680)
+    static let defaultSize = NSSize(width: 540, height: 740)
     static let compactHeight: CGFloat = 48
     private static let frameKey = "RedCast.frame.v3"
 
@@ -79,8 +80,8 @@ final class OverlayPanel: NSPanel {
             if p.count >= 4 { r = NSRect(x: p[0], y: p[1], width: p[2], height: p[3]) }
         }
         if r == .zero, let vf = NSScreen.main?.visibleFrame {
-            return NSRect(x: vf.maxX - defaultSize.width - 24, y: vf.maxY - defaultSize.height - 24,
-                          width: defaultSize.width, height: defaultSize.height)
+            let width = min(defaultSize.width, vf.width - 48), height = min(defaultSize.height, vf.height - 48)
+            return NSRect(x: vf.maxX - width - 24, y: vf.maxY - height - 24, width: width, height: height)
         }
         if r.height < normalMinSize.height {
             let top = r.maxY
@@ -210,6 +211,7 @@ final class OverlayController: ObservableObject {
 
     /// ✕: the window goes to the menu bar (and the Dock icon, if enabled). The app keeps running.
     func hide() {
+        AppState.shared.screen.stop()
         panel?.orderOut(nil)
         let key = "hideHintShown"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
@@ -283,7 +285,7 @@ final class OverlayController: ObservableObject {
         var size: NSSize
         switch preset {
         case .small: size = NSSize(width: 400, height: 500)
-        case .medium: size = NSSize(width: 480, height: 680)
+        case .medium: size = NSSize(width: 540, height: 740)
         case .large: size = NSSize(width: 680, height: 880)
         case .tall: size = NSSize(width: max(panel.frame.width, 480), height: vf.height - 16)
         }
@@ -332,7 +334,7 @@ final class OverlayController: ObservableObject {
 /// mouseDown and the window did not move at all.
 struct WindowDragModifier: ViewModifier {
     var onDoubleClick: (() -> Void)?
-    @State private var start: (origin: NSPoint, mouse: NSPoint)?
+    @RCState private var start: (origin: NSPoint, mouse: NSPoint)?
 
     func body(content: Content) -> some View {
         content
@@ -506,7 +508,7 @@ enum Phase {
             return state.speaking.contains(.interviewer) ? "Интервьюер говорит…" : "Слушаю"
         }
         if state.modelProgress != nil { return "Скачиваю модель речи" }
-        if !state.modelReady && !state.modelFailed { return "Загружаю распознавание…" }
+        if state.modelLoading && !state.modelFailed { return "Загружаю распознавание…" }
         return "Готов"
     }
 
@@ -517,18 +519,6 @@ struct HeaderBar: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var ui: OverlayController
-
-    private var subtitle: String {
-        if state.modelProgress != nil || (!state.modelReady && !state.modelFailed) { return state.modelStatus }
-        if state.modelFailed { return "Ошибка модели речи — откройте настройки" }
-        let mode = settings.listenMode == .manual ? "по кнопкам" : "авто"
-        return "\(settings.backend.shortTitle) · \(modelName) · \(mode)"
-    }
-
-    private var modelName: String {
-        if settings.backend.provider != nil { return settings.providerModel.isEmpty ? "модель не выбрана" : settings.providerModel }
-        return Catalog.claudeModels.first { $0.id == settings.model }?.title.components(separatedBy: " —").first ?? settings.model
-    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -541,12 +531,12 @@ struct HeaderBar: View {
                             ElapsedText(since: since).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
                         }
                     }
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(Theme.fg3)
+                    ModelMenu(header:true)
                 }
                 .lineLimit(1)
             }
-            .allowsHitTesting(false)
             Spacer(minLength: 6)
+            ScreenIndicator(screen:state.screen)
             if Phase.onAir(state) { ChannelMeters().allowsHitTesting(false) }
             HStack(spacing: 2) {
                 IconButton(symbol: ui.tab == .settings ? "gearshape.fill" : "gearshape",
@@ -623,14 +613,15 @@ struct ErrorBanner: View {
                 Text(text).font(.system(size: 12.5)).lineSpacing(2).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if permission {
-                    Text("Если переключатель уже включён, macOS помнит прошлую версию RedCast. «Сбросить» — RedCast перезапустится, и macOS спросит доступ заново.")
+                    Text(state.permissionTarget == .microphone ? "Разрешите микрофон или сбросьте доступ для RedCast." : "Если доступ уже включён, сбросьте запись экрана для RedCast и подтвердите новый запрос macOS.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.fg2)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 6) {
-                        Button("Сбросить и перезапустить") { Updater.resetScreenPermissionAndRelaunch() }
+                        Button("Сбросить и перезапустить") { state.permissionTarget.confirm() }
+                            .disabled(state.resetInProgress)
                             .buttonStyle(RCButtonStyle(kind: .primary, height: 26, padding: 10, fontSize: 12))
-                        Button("Открыть настройки macOS") { state.openPrivacySettings("Privacy_ScreenCapture") }
+                        Button("Открыть настройки macOS") { state.openPrivacySettings(state.permissionTarget == .microphone ? "Privacy_Microphone" : "Privacy_ScreenCapture") }
                             .buttonStyle(RCButtonStyle(height: 26, padding: 10, fontSize: 12))
                     }
                 }
@@ -700,6 +691,7 @@ struct CompactBar: View {
                 compactRecord(.interviewer, symbol: "headphones")
                 compactRecord(.me, symbol: "mic.fill")
             }
+            ScreenIndicator(screen:state.screen)
             IconButton(symbol: "camera.viewfinder", help: "Задача со скриншота") { state.solveScreenshot() }
             Text(lastLine)
                 .font(.system(size: 13, weight: .medium))
@@ -764,7 +756,7 @@ struct AnswerCard: View {
     let fontSize: Double
     var isCurrent = false
     var onToggle: () -> Void = {}
-    @State private var copied = false
+    @RCState private var copied = false
 
     private static func seconds(_ s: Double) -> String {
         String(format: "%.1f с", s).replacingOccurrences(of: ".", with: ",")
@@ -784,7 +776,7 @@ struct AnswerCard: View {
                         .foregroundStyle(Theme.fg3)
                         .frame(width: 10)
                     Text(item.question)
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(Theme.fg2)
                         .lineLimit(item.expanded ? 4 : 1)
                         .multilineTextAlignment(.leading)
@@ -796,10 +788,15 @@ struct AnswerCard: View {
             .help(item.expanded ? "Свернуть ответ" : "Развернуть ответ")
 
             if item.expanded {
-                if item.text.isEmpty && item.isStreaming {
+                if !item.source.isEmpty {
+                    Text(item.source).font(.system(size:11,weight:.semibold)).foregroundStyle(Theme.fg3)
+                }
+                if let prompt = item.webPrompt {
+                    VeniceHandoff(id:item.id,prompt:prompt)
+                } else if item.text.isEmpty && item.isStreaming {
                     ThinkingDots().padding(.vertical, 4).padding(.leading, 18)
                 } else {
-                    MarkdownText(text: item.text, fontSize: fontSize)
+                    AnswerBody(text: item.text, fontSize: fontSize)
                 }
             } else {
                 Text(preview)
@@ -818,7 +815,7 @@ struct AnswerCard: View {
                         Label(Self.seconds(r), systemImage: "waveform").help("Распознавание после конца вопроса")
                     }
                     if let t = item.firstTokenSeconds {
-                        Label(Self.seconds(t), systemImage: "bolt.fill").help("Первые слова ответа после отправки вопроса")
+                        Label(Self.seconds(t), systemImage: "bolt.fill").help("До первых слов, включая подготовку снимка")
                     }
                     Spacer()
                     if !item.isStreaming && !item.text.isEmpty {
@@ -876,8 +873,17 @@ struct ReadinessView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { _ in
             VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment:.leading,spacing:6) {
+                    Text("Что разобрать?").font(.system(size:23,weight:.semibold))
+                    Text("Введите вопрос или выберите «Экран» и укажите задание.").foregroundStyle(Theme.fg2).font(.system(size:13))
+                    HStack(spacing:6) {
+                        Image(systemName:"viewfinder").foregroundStyle(Theme.accent)
+                        Text("Например, «Разбери строку 12»").foregroundStyle(Theme.fg2)
+                    }.font(.system(size:12)).padding(.top,5)
+                }.padding(.horizontal,6).padding(.vertical,7)
                 checklist
-                howTo
+                DisclosureGroup("Горячие клавиши") { howTo.padding(.top,8) }
+                    .font(.system(size:12,weight:.medium)).foregroundStyle(Theme.fg2).padding(.horizontal,6)
             }
         }
     }
@@ -886,9 +892,13 @@ struct ReadinessView: View {
         let screen = CGPreflightScreenCaptureAccess()
         let mic = AVCaptureDevice.authorizationStatus(for: .audio)
         return VStack(spacing: 0) {
-            row(state.modelReady ? .ok : (state.modelFailed ? .warn : .busy),
+            row(state.modelReady ? .ok : (state.modelFailed ? .warn : (state.modelLoading ? .busy : .idle)),
                 "Распознавание речи",
                 state.modelReady ? "Whisper на этом Mac · \(settings.speechLanguage.title)" : state.modelStatus) {
+                if !state.modelReady && !state.modelLoading && !state.modelFailed {
+                    Button("Загрузить") { Task { await state.loadSpeechModel() } }
+                        .buttonStyle(RCButtonStyle(height:24,padding:9,fontSize:11.5))
+                }
                 if state.modelFailed {
                     Button("Скачать заново") { Task { await state.redownloadSpeechModel() } }
                         .buttonStyle(RCButtonStyle(height: 24, padding: 9, fontSize: 11.5))
@@ -967,7 +977,7 @@ struct ReadinessView: View {
             }
             step(key(.screenshot), "Решить задачу с экрана (live coding, тест).")
             step(key(.toggleWindow), "Спрятать / показать окно.")
-            Text("Окно не видно собеседнику при демонстрации экрана. Перетаскивайте его за шапку, размер — за края.")
+            Text("Перетаскивайте окно за шапку. Размер можно менять за края.")
                 .font(.system(size: 11.5)).foregroundStyle(Theme.fg3)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -1070,7 +1080,7 @@ struct ControlDock: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var hotkeys: HotKeyStore
-    @State private var question = ""
+    @RCState private var question = ""
     @FocusState private var askFocused: Bool
 
     var body: some View {
@@ -1090,10 +1100,11 @@ struct ControlDock: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(RCButtonStyle(height: 44, padding: 12, fontSize: 13.5, radius: 11))
+                    .buttonStyle(RCButtonStyle(height: 34, padding: 10, fontSize: 13.5, radius: 11))
                     .help("Не ждать паузы" + (hotkeys.combos[.answerNow].map { " (\($0.display))" } ?? ""))
                 }
             }
+            ChatOptions(screen:state.screen,question:$question)
             HStack(spacing: 6) {
                 Segmented(selection: settings.listenMode,
                           items: ListenMode.allCases.map { (value: $0, title: $0.title) }, height: 24) { state.setMode($0) }
@@ -1101,25 +1112,35 @@ struct ControlDock: View {
                     .help("Авто — слушает всё и отвечает сам. По кнопкам — вы отмечаете начало и конец вопроса.")
                 askField
                 IconButton(symbol: "camera.viewfinder",
-                           help: "Решить задачу с экрана" + (hotkeys.combos[.screenshot].map { " (\($0.display))" } ?? ""),
-                           size: 13, box: 30) { state.solveScreenshot() }
+                           help: "Отправить вопрос со снимком или решить задание" + (hotkeys.combos[.screenshot].map { " (\($0.display))" } ?? ""),
+                           size: 13, box: 30) {
+                    if question.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { state.solveScreenshot() }
+                    else { state.askManual(question,once:true); question = "" }
+                }
                 IconButton(symbol: "trash", help: "Очистить подсказки и расшифровку", size: 12, box: 30) { state.clear() }
             }
         }
-        .padding(10)
+        .padding(12)
         .background(Theme.bgDeep)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
-        .windowDrag()
     }
 
     private var askField: some View {
         HStack(spacing: 6) {
-            TextField("", text: $question, prompt: Text("Спросить текстом…").foregroundColor(Theme.fg3))
+            TextField("", text: $question, prompt: Text("Задать вопрос…").foregroundColor(Theme.fg3), axis: .vertical)
+                .lineLimit(1...4)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($askFocused)
                 .onSubmit(send)
-            if !question.trimmingCharacters(in: .whitespaces).isEmpty {
+                .onKeyPress(.return, phases: .down) { press in
+                    guard !press.modifiers.contains(.shift) else { return .ignored }
+                    send()
+                    return .handled
+                }
+            if question.isEmpty && state.answers.last?.isStreaming == true {
+                IconButton(symbol:"stop.circle.fill",help:"Остановить ответ",size:17,box:24,tint:Theme.accent) { state.stopAnswer() }
+            } else if !question.trimmingCharacters(in: .whitespaces).isEmpty {
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 18)).foregroundStyle(Theme.fg)
                 }
@@ -1129,7 +1150,8 @@ struct ControlDock: View {
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
-        .frame(height: 30)
+        .padding(.vertical, 6)
+        .frame(minHeight: 37)
         .card(Theme.surface, radius: 9, stroke: askFocused ? Theme.fg3 : Theme.lineStrong)
     }
 
@@ -1162,7 +1184,7 @@ struct StartButton: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(RCButtonStyle(kind: state.isListening ? .live : .primary, height: 44, padding: 12, fontSize: 13.5, radius: 11))
+        .buttonStyle(RCButtonStyle(kind: state.isListening ? .live : .primary, height: 34, padding: 10, fontSize: 13.5, radius: 11))
         .help(state.isListening ? "Остановить прослушивание" : "Начать слушать созвон")
     }
 }

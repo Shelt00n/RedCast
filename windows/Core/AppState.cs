@@ -33,8 +33,27 @@ public sealed class AnswerItem : Observable
 {
     public AnswerItem(string question) { Question = question; }
     public Guid Id { get; } = Guid.NewGuid();
-    public DateTime Started { get; } = DateTime.Now;
+    /// <summary>When the question was sent (a screen question: when the snapshot started).</summary>
+    public DateTime Started { get; set; } = DateTime.Now;
     public string Question { get; }
+
+    /// <summary>Typed in the chat (not heard from the call).</summary>
+    public bool Manual { get; init; }
+    /// <summary>«Проверить соединение»: never part of the chat history.</summary>
+    public bool IsTest { get; init; }
+    /// <summary>OCR of the screen sent with the question (kept only while the screen is watched).</summary>
+    public string ScreenText { get; set; } = "";
+
+    string _source = "";
+    /// <summary>«ChatGPT · GPT-5 · Быстро (low) · Авто · Текущий экран».</summary>
+    public string Source { get => _source; set { if (Set(ref _source, value)) OnChanged(nameof(HasSource)); } }
+    public bool HasSource => Source.Length > 0;
+
+    string? _webPrompt;
+    /// <summary>Venice web chat: the prepared request waiting to be copied; null once the answer is pasted.</summary>
+    public string? WebPrompt { get => _webPrompt; set { if (Set(ref _webPrompt, value)) { OnChanged(nameof(HasWebPrompt)); OnChanged(nameof(ShowText)); OnChanged(nameof(Preview)); } } }
+    public bool HasWebPrompt => WebPrompt != null;
+    public bool ShowText => WebPrompt == null;
 
     string _text = "";
     public string Text { get => _text; set { if (Set(ref _text, value)) { OnChanged(nameof(ShowSpinner)); OnChanged(nameof(Preview)); OnChanged(nameof(CanCopy)); } } }
@@ -84,6 +103,7 @@ public sealed class AnswerItem : Observable
     {
         get
         {
+            if (WebPrompt != null) return "Ждёт ответа из Venice";
             var line = Text.Split('\n').FirstOrDefault(l => l.Trim().Length > 0) ?? "";
             return line.Replace("**", "").Replace("`", "").Trim().TrimStart('#', '-', '*', '•', ' ');
         }
@@ -133,6 +153,7 @@ public sealed class AppState : Observable
     string _lastWarmKey = "";
 
     CancellationTokenSource? _answerCts;
+    CancellationTokenSource? _captureCts;
     Guid? _currentAnswerId;
     string? _currentQuestion;
     DateTime _questionStartedAt = DateTime.MinValue, _lastInterviewerFinalAt = DateTime.MinValue, _lastMeAt = DateTime.MinValue;
@@ -168,6 +189,16 @@ public sealed class AppState : Observable
             rec.OnPiece = (id, a) => Ui(() => HandlePiece(sp, id, a));
         }
 
+        Screen.OnStop = () => { foreach (var a in Answers) a.ScreenText = ""; };
+        Screen.OnError = ShowScreenError;
+        Settings.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(AppSettings.SilenceMs)) return;
+            var ms = Settings.SilenceMs;
+            _sysQ.Post(() => _sysSeg.SilenceMs = ms);
+            _micQ.Post(() => _micSeg.SilenceMs = ms + 180);
+        };
+
         _recTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _recTimer.Tick += (_, _) => UpdateElapsed();
 
@@ -185,7 +216,13 @@ public sealed class AppState : Observable
     /// <summary>Short transient note in the header ("" = the header shows what RedCast is doing).</summary>
     public string Note { get => _note; set => Set(ref _note, value); }
 
-    string _modelStatus = "Модель речи не загружена";
+    /// <summary>Watching a display / snapshots for chat questions.</summary>
+    public ScreenContext Screen { get; } = new();
+
+    bool _modelLoading;
+    public bool ModelLoading { get => _modelLoading; set => Set(ref _modelLoading, value); }
+
+    string _modelStatus = "Whisper загрузится при первом прослушивании";
     public string ModelStatus { get => _modelStatus; set => Set(ref _modelStatus, value); }
 
     double _modelProgress;
@@ -234,6 +271,9 @@ public sealed class AppState : Observable
 
     public void ShowError(string text) => ErrorMessage = text;
 
+    public void ShowScreenError(Exception e) =>
+        ShowError(e is LLMException ? e.Message : "Захват экрана приостановлен. " + e.Message);
+
     double _systemLevel, _micLevel;
     /// <summary>Input levels 0…100 for the meters.</summary>
     public double SystemLevel { get => _systemLevel; set => Set(ref _systemLevel, value); }
@@ -245,6 +285,11 @@ public sealed class AppState : Observable
         get
         {
             var p = Settings.ActiveProvider;
+            if (Settings.IsLogin)
+            {
+                var account = new AccountClient(Settings.Backend);
+                if (account.Executable == null) return "Не найден " + account.Tool;
+            }
             if (Settings.Backend == "api" && string.IsNullOrWhiteSpace(Settings.ApiKey)) return "Не задан API-ключ Anthropic";
             if (p != null && p.NeedsKey && string.IsNullOrWhiteSpace(Settings.ProviderKey)) return $"Не задан API-ключ {p.Title.Split(" — ")[0]}";
             if (p != null && string.IsNullOrWhiteSpace(Settings.ProviderModel)) return "Не выбрана модель";
@@ -267,7 +312,7 @@ public sealed class AppState : Observable
             if (IsStarting) return "Запуск…";
             if (IsListening) return InterviewerSpeaking ? "Интервьюер говорит…" : "Слушаю";
             if (ShowProgress) return "Скачиваю модель речи";
-            if (!ModelReady && !ModelFailed) return "Загружаю распознавание…";
+            if (ModelLoading && !ModelFailed) return "Загружаю распознавание…";
             return "Готов";
         }
     }
@@ -391,7 +436,23 @@ public sealed class AppState : Observable
 
     // MARK: - Speech model
 
-    public async Task LoadSpeechModel()
+    Task? _modelTask;
+
+    /// <summary>Loads (downloading once) the speech model; a second call waits for the load in progress.</summary>
+    public Task LoadSpeechModel()
+    {
+        if (_modelTask is { IsCompleted: false }) return _modelTask;
+        return _modelTask = LoadSpeechModelGuarded();
+    }
+
+    async Task LoadSpeechModelGuarded()
+    {
+        ModelLoading = true;
+        try { await LoadSpeechModelCore(); }
+        finally { ModelLoading = false; }
+    }
+
+    async Task LoadSpeechModelCore()
     {
         var model = Settings.WhisperModel;
         ModelReady = false;
@@ -583,8 +644,7 @@ public sealed class AppState : Observable
         {
             try { texts.Add((await p).Text); } catch { }
         }
-        var text = Transcriber.CollapseRepeats(string.Join(" ", texts.Where(t => t.Length > 0)).Trim());
-        return (text, (DateTime.Now - started).TotalSeconds);
+        return (Transcriber.JoinPieces(texts), (DateTime.Now - started).TotalSeconds);
     }
 
     void SpeechStarted(Speaker sp, int id)
@@ -603,8 +663,8 @@ public sealed class AppState : Observable
     {
         if (!_utterances.TryGetValue(sp, out var u) || u.Id != id) return;
         var lang = Settings.WhisperLanguage;
-        var prompt = Prompt(u.Done.LastOrDefault() ?? "");
-        var text = await Task.Run(() => _transcriber.TranscribePartialAsync(audio, lang, prompt));
+        // Do not reprocess a long vocabulary on every interim caption.
+        var text = await Task.Run(() => _transcriber.TranscribePartialAsync(audio, lang, ""));
         if (string.IsNullOrEmpty(text) || !_utterances.TryGetValue(sp, out var cur) || cur != u || u.Pieces.Count != u.Finished) return;
         u.Partial = text;
         SetPartial(sp, u.Caption);
@@ -653,7 +713,7 @@ public sealed class AppState : Observable
                      + " " + PartialInterviewer;
         var theirs = Words(recent);
         if (mine.Count == 0 || theirs.Count == 0) return false;
-        return (double)mine.Count(theirs.Contains) / mine.Count >= 0.6;
+        return mine.Count >= 3 && (double)mine.Count(theirs.Contains) / mine.Count >= 0.72;
     }
 
     void InterviewerSaid(string text, double recognition)
@@ -661,14 +721,18 @@ public sealed class AppState : Observable
         var now = DateTime.Now;
         // Same question only if the interviewer paused briefly (< 4 s) and I haven't spoken since.
         bool continuing = _currentQuestion != null
+                          && Answers.LastOrDefault()?.Manual != true
                           && _lastMeAt < _questionStartedAt
-                          && (now - _lastInterviewerFinalAt).TotalSeconds < 4
+                          && !_currentQuestion.EndsWith('?')
+                          && (now - _lastInterviewerFinalAt).TotalSeconds < 2.2
                           && (now - _questionStartedAt).TotalSeconds < 30;
         _lastInterviewerFinalAt = now;
         if (continuing) _currentQuestion += " " + text;
         else { _currentQuestion = text; _questionStartedAt = now; }
         bool force = _forceAnswerOnNextFinal;
         _forceAnswerOnNextFinal = false;
+        // A typed question (or its snapshot) is being answered: the call must not replace it.
+        if (!force && (_captureCts != null || (Answers.LastOrDefault() is { Manual: true, IsStreaming: true }))) return;
         if ((Settings.AutoAnswer || force) && _currentQuestion != null)
             Ask(_currentQuestion, Prompts.Question(Context(_questionStartedAt), _currentQuestion), null, continuing, recognition);
     }
@@ -705,7 +769,7 @@ public sealed class AppState : Observable
         }
         UpdateElapsed();
         _recTimer.Start();
-        if (!ModelReady) _ = LoadSpeechModel();
+        if (!ModelReady && !ModelLoading) _ = LoadSpeechModel();
     }
 
     void UpdateElapsed()
@@ -769,36 +833,84 @@ public sealed class AppState : Observable
         }
     }
 
-    public void AskManual(string text)
+    /// <summary>
+    /// A question typed in the chat. With «once» (camera button), a watched display or a chosen frame it
+    /// carries the screen: the image for models that take images, the OCR text for the others.
+    /// </summary>
+    public async void AskManual(string text, bool once = false, bool previous = false, DateTime? selected = null)
     {
         var q = text.Trim();
         if (q.Length == 0) return;
-        _currentQuestion = q;
-        _questionStartedAt = DateTime.Now;
-        Ask(q, Prompts.Question(Context(DateTime.Now), q), null, false);
-    }
-
-    public void TestConnection() =>
-        Ask("Проверка связи", "Тест связи: ответь одним словом «работает».", null, false);
-
-    public async void SolveScreenshot()
-    {
+        _currentQuestion = null;
+        _lastInterviewerFinalAt = DateTime.MinValue;
+        ErrorMessage = null;
+        var speech = IsListening ? Context(DateTime.Now) : "";
+        var prompt = (speech.Length == 0 ? "" : "Фон разговора:\n" + speech + "\n\n") + "Запрос пользователя:\n" + q;
+        StopAnswer();
+        if (!(once || Screen.Active || selected != null))
+        {
+            Ask(q, prompt, null, false, manual: true);
+            return;
+        }
+        var backend = Settings.Backend;
+        var started = DateTime.Now;
+        bool textOnly = backend is "googleai" or "veniceweb";
+        bool fastImage = !textOnly && Settings.Effort == "low";
+        Note = "Читаю экран…";
+        var cts = new CancellationTokenSource();
+        _captureCts = cts;
         try
         {
-            Note = "Скриншот…";
-            var jpeg = await Task.Run(ScreenGrabber.CaptureJpeg);
+            var frame = await Screen.SnapshotAsync(previous, selected, fastImage);
+            if (cts.IsCancellationRequested) return;
+            if (backend != Settings.Backend) throw new LLMException("Модель сменилась. Повторите запрос.");
+            if (textOnly && frame.Text.Length == 0)
+                throw new LLMException("Текст на экране не распознан. Увеличьте задание или выберите модель с изображениями.");
+            var info = previous || selected != null ? "Экран в " + frame.TimeLabel : "Текущий экран";
+            var ocr = frame.Text.Length > (textOnly ? 10000 : 4800) ? frame.Text[..(textOnly ? 10000 : 4800)] : frame.Text;
+            var data = ocr.Length == 0
+                ? info + ". Изучи изображение.\n"
+                : info + ". OCR может ошибаться. При расхождении верь изображению.\n<screen>\n" + ocr + "\n</screen>\n\n";
+            _captureCts = null;
             Note = "";
-            Ask("Задача с экрана", Prompts.Screenshot(Context(DateTime.Now), !string.IsNullOrWhiteSpace(Settings.AnswerFormat)), jpeg, false);
+            Ask(q, data + prompt, textOnly ? null : frame.Jpeg, false, manual: true, screenText: ocr,
+                origin: info + (textOnly ? " · OCR" : ""), started: started);
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            Note = "";
-            ShowError("Скриншот не удался: " + ex.Message);
+            if (!cts.IsCancellationRequested) ShowScreenError(ex);
         }
+        finally
+        {
+            if (_captureCts == cts) { _captureCts = null; Note = ""; }
+        }
+    }
+
+    public void TestConnection()
+    {
+        StopAnswer();
+        Ask("Проверка связи", "Ответь одним словом «работает».", null, false, manual: true, test: true);
+    }
+
+    public void SolveScreenshot() =>
+        AskManual("Реши задание на экране. Если задан вопрос с вариантами, укажи верный вариант.", once: true);
+
+    /// <summary>Venice web chat: the answer copied from the site becomes the card's text.</summary>
+    public void ImportWebAnswer(AnswerItem item)
+    {
+        if (item.WebPrompt is not string prepared) return;
+        string text = "";
+        try { text = Clipboard.GetText().Trim(); } catch { }
+        if (text.Length == 0 || text == prepared) { ShowError("Сначала скопируйте ответ в Venice."); return; }
+        item.Text = text.Length > 60000 ? text[..60000] : text;
+        item.WebPrompt = null;
+        item.FirstTokenSeconds = (DateTime.Now - item.Started).TotalSeconds;
     }
 
     public void StopAnswer()
     {
+        if (_captureCts != null) { _captureCts.Cancel(); _captureCts = null; Note = ""; }
         _answerCts?.Cancel();
         foreach (var a in Answers) a.IsStreaming = false;
         OnChanged(nameof(PhaseTitle));
@@ -807,6 +919,9 @@ public sealed class AppState : Observable
     public void Clear()
     {
         StopAnswer();
+        Screen.Stop();
+        _forceAnswerOnNextFinal = false;
+        _lastInterviewerFinalAt = DateTime.MinValue;
         Entries.Clear();
         Answers.Clear();
         PartialInterviewer = PartialMe = "";
@@ -820,7 +935,7 @@ public sealed class AppState : Observable
 
     string Context(DateTime before)
     {
-        var lines = Entries.Where(e => e.Date < before).TakeLast(24).Select(e => $"[{e.Label.Trim()}] {e.Text}").ToList();
+        var lines = Entries.Where(e => e.Date < before && (before - e.Date).TotalSeconds < 900).TakeLast(24).Select(e => $"[{e.Label.Trim()}] {e.Text}").ToList();
         while (lines.Count > 0 && string.Join("\n", lines).Length > 6000) lines.RemoveAt(0);
         return string.Join("\n", lines);
     }
@@ -828,8 +943,8 @@ public sealed class AppState : Observable
     LLMRequest MakeRequest(string text, byte[]? image) =>
         new(Prompts.System(Settings), text, image, Settings.ActiveModel, Settings.Effort, Settings.FastMode);
 
-    ILLMClient Client => Settings.ActiveProvider is Provider p
-        ? new OpenAICompatClient(p, Settings.ProviderKey, Settings.ProviderUrl)
+    ILLMClient Client => Settings.IsLogin ? new AccountClient(Settings.Backend)
+        : Settings.ActiveProvider is Provider p ? new OpenAICompatClient(p, Settings.ProviderKey, Settings.ProviderUrl)
         : Settings.Backend == "api" ? _api : _cli;
 
     string WarmKey => $"{Settings.Backend}|{Settings.ActiveModel}|{Settings.Effort}|{Settings.FastMode}|{Prompts.System(Settings).GetHashCode()}";
@@ -842,7 +957,10 @@ public sealed class AppState : Observable
     {
         _lastWarmKey = WarmKey;
         var req = MakeRequest("ping", null);
-        if (Settings.ActiveProvider is Provider p)
+        if (Settings.Backend != "chatgpt") CodexPool.Shared.Shutdown();
+        if (Settings.Backend == "chatgpt") CodexPool.Shared.Prewarm();
+        else if (Settings.IsLogin || Settings.Backend == "veniceweb") { }
+        else if (Settings.ActiveProvider is Provider p)
         {
             var client = new OpenAICompatClient(p, Settings.ProviderKey, Settings.ProviderUrl);
             _ = Task.Run(client.PrewarmAsync);
@@ -855,14 +973,37 @@ public sealed class AppState : Observable
         else _ = Task.Run(() => _cli.Prewarm(req));
     }
 
-    public void Shutdown() => _cli.Shutdown();
+    public void Shutdown()
+    {
+        StopAnswer();
+        Screen.Stop();
+        CodexPool.Shared.Shutdown();
+        _cli.Shutdown();
+    }
 
-    void Ask(string question, string prompt, byte[]? image, bool replaceCurrent, double? recognition = null)
+    void Ask(string question, string prompt, byte[]? image, bool replaceCurrent, double? recognition = null,
+             bool manual = false, bool test = false, string screenText = "", string origin = "", DateTime? started = null)
     {
         _answerCts?.Cancel();
         foreach (var a in Answers) a.IsStreaming = false;
 
-        var item = new AnswerItem(question) { IsCurrent = true, RecognitionSeconds = recognition };
+        var item = new AnswerItem(question)
+        {
+            IsCurrent = true, RecognitionSeconds = recognition, Manual = manual, IsTest = test,
+            ScreenText = Screen.Active ? screenText : "", Started = started ?? DateTime.Now,
+        };
+        var provider = Catalog.BackendShort(Settings.Backend);
+        var format = Settings.DepthTitle;
+        var mode = Settings.EffortTitle;
+        var label = Settings.ModelTitle;
+        var native = Settings.Backend == "chatgpt" ? " (" + Settings.EffectiveEffort + ")" : "";
+        item.Source = string.Join(" · ", new[] { provider, label, mode + native, format, origin }.Where(x => x.Length > 0));
+        var previous = replaceCurrent ? Answers.Take(Math.Max(0, Answers.Count - 1)).ToList() : Answers.ToList();
+        var history = test ? "" : Prompts.History(previous, includeScreen: manual && Screen.Active && (screenText.Length == 0 || Settings.Effort != "low"));
+        var body = history.Length == 0 ? "" : "Предыдущие сообщения чата:\n" + history + "\n\n";
+        if (!manual)
+            body += "Профиль: " + Settings.Resume + "\nВакансия: " + Settings.JobDescription + "\nТермины: " + Settings.Vocabulary + "\n";
+        body += prompt;
         // Older answers fold into one line so the new one gets the whole window.
         foreach (var a in Answers) { a.IsExpanded = false; a.IsCurrent = false; }
         var idx = replaceCurrent && _currentAnswerId != null ? Answers.ToList().FindIndex(a => a.Id == _currentAnswerId) : -1;
@@ -875,9 +1016,24 @@ public sealed class AppState : Observable
         _currentAnswerId = item.Id;
         OnChanged(nameof(PhaseTitle));
 
+        var req = MakeRequest(body, image) with
+        {
+            OnModel = (model, effort) => Ui(() =>
+            {
+                if (!item.IsStreaming) return;
+                item.Source = string.Join(" · ", new[] { provider, model, mode + " (" + effort + ")", format, origin }.Where(x => x.Length > 0));
+            }),
+        };
+        if (test) req = req with { System = "Проверь связь." };
+        if (Settings.Backend == "veniceweb")
+        {
+            item.WebPrompt = req.System + "\n\n" + body;
+            item.IsStreaming = false;
+            OnChanged(nameof(PhaseTitle));
+            return;
+        }
         var cts = new CancellationTokenSource();
         _answerCts = cts;
-        var req = MakeRequest(prompt, image);
         var client = Client;
         var sb = new StringBuilder();
         bool first = true;
@@ -901,13 +1057,25 @@ public sealed class AppState : Observable
                         if (f) OnChanged(nameof(PhaseTitle));
                     });
                 }, cts.Token);
-                Ui(() => { item.IsStreaming = false; OnChanged(nameof(PhaseTitle)); });
+                Ui(() =>
+                {
+                    if (!item.IsStreaming) return;
+                    item.IsStreaming = false;
+                    if (item.Text.Length == 0 && !cts.IsCancellationRequested) item.Error = "Пустой ответ. Проверьте модель и лимит.";
+                    OnChanged(nameof(PhaseTitle));
+                });
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 if (cts.IsCancellationRequested) return;
-                Ui(() => { item.IsStreaming = false; item.Error = ex.Message; OnChanged(nameof(PhaseTitle)); });
+                Ui(() =>
+                {
+                    if (!item.IsStreaming) return;
+                    item.IsStreaming = false;
+                    item.Error = ex.Message;
+                    OnChanged(nameof(PhaseTitle));
+                });
             }
         });
     }

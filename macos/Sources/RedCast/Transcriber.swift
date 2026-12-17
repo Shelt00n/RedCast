@@ -185,6 +185,8 @@ actor Transcriber {
             release()
         }
         var forced = options
+        // Do not reprocess a long vocabulary on every interim caption.
+        forced.precise = false
         forced.language = options.language ?? lastLanguage   // no detection pass for captions
         let result = await run(samples, options: forced, context: context, retries: 0, abort: abortPartial)
         return abortPartial.isSet ? nil : result.text
@@ -239,6 +241,7 @@ actor Transcriber {
     private func run(_ samples: [Float], options: SpeechOptions, context: String, retries: Int, abort: AbortFlag?) async -> Recognized {
         guard pipe != nil, !samples.isEmpty else { return Recognized(text: "", language: options.language) }
         let audio = Self.normalized(samples)
+        guard audio.contains(where: { abs($0) > 0.003 }) else { return Recognized(text:"",language:options.language) }
         let prompt = promptTokens(options: options, context: context)
         guard let first = await decode(audio, language: options.language, prompt: prompt, retries: retries, abort: abort) else {
             return Recognized(text: "", language: options.language)
@@ -304,19 +307,37 @@ actor Transcriber {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func joinPieces(_ pieces: [String]) -> String {
+        var words: [String] = []
+        let punctuation = CharacterSet.punctuationCharacters
+        func key(_ w: String) -> String { w.lowercased().trimmingCharacters(in:punctuation) }
+        for piece in pieces {
+            let next = piece.split(whereSeparator:\.isWhitespace).map(String.init)
+            var overlap = min(10,words.count,next.count)
+            while overlap >= 2 {
+                let prefix = next.prefix(overlap).map(key)
+                if prefix == words.suffix(overlap).map(key) &&
+                   prefix.joined().count >= 7 && prefix.allSatisfy({ !$0.contains(where:\.isNumber) }) { break }
+                overlap -= 1
+            }
+            words += next.dropFirst(overlap < 2 ? 0 : overlap)
+        }
+        return collapseRepeats(words.joined(separator:" "))
+    }
+
     /// «и так далее, и так далее, и так далее…» → once. Whisper loops on unclear audio.
     static func collapseRepeats(_ text: String) -> String {
         var words = text.split(separator: " ").map(String.init)
         guard words.count >= 6 else { return text }
         var n = 1
-        while n <= words.count / 3 {
+        while n <= min(16, words.count / 3) {
             var i = 0
             var changed = false
             while i + 3 * n <= words.count {
                 let a = words[i..<i + n].map { $0.lowercased() }
                 let b = words[i + n..<i + 2 * n].map { $0.lowercased() }
                 let c = words[i + 2 * n..<i + 3 * n].map { $0.lowercased() }
-                if a == b && b == c {
+                if a == b && b == c && !a.contains(where: { $0.contains(where: \.isNumber) }) {
                     // keep one copy, drop every following repeat
                     var j = i + n
                     while j + n <= words.count && words[j..<j + n].map({ $0.lowercased() }) == a { j += n }
@@ -352,7 +373,8 @@ actor Transcriber {
         let core = t.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
         if core.isEmpty { return true }
         if phantomExact.contains(core) { return true }
-        if phantom.contains(where: { t.contains($0) }) { return true }
+        // A real question may contain «субтитры» or «музыка».
+        if !t.contains("?"), core.count < 90 && phantom.contains(where: { t.hasPrefix($0) }) { return true }
         return false
     }
 

@@ -24,11 +24,16 @@ struct AnswerItem: Identifiable {
     var text = ""
     var isStreaming = true
     var error: String?
-    let startedAt = Date()
+    var startedAt = Date()
     /// How long speech recognition took after the question ended (nil for typed questions / screenshots).
     var recognitionSeconds: Double?
     var firstTokenSeconds: Double?
     var expanded = true
+    var webPrompt: String?
+    var isTest = false
+    var screenText = ""
+    var source = ""
+    var manual = false
 }
 
 /// Input levels for the meters, 0…1 about 10 times a second. Separate from AppState so the
@@ -95,7 +100,7 @@ final class AppState: ObservableObject {
     @Published var isListening = false
     /// Short transient note in the header (nil = derive the label from the state).
     @Published var note: String?
-    @Published var modelStatus = "Модель речи не загружена"
+    @Published var modelStatus = "Whisper загрузится при первом прослушивании"
     @Published var modelReady = false
     @Published var modelFailed = false
     @Published var modelProgress: Double?
@@ -103,6 +108,9 @@ final class AppState: ObservableObject {
     /// Visible error banner in the window (nil = no error).
     @Published var errorMessage: String?
     @Published var errorIsPermission = false
+    @Published var resetInProgress = false
+    @Published var resetNotice: String?
+    @Published var permissionTarget = PermissionReset.screen
     /// Phrases whose final text is being recognised right now.
     @Published var recognizing: Set<Speaker> = []
 
@@ -119,6 +127,9 @@ final class AppState: ObservableObject {
     @Published var recording: Set<Speaker> = []
     @Published var recordingSince: [Speaker: Date] = [:]
 
+    let screen = ScreenContext()
+    @Published var modelLoading = false
+    private var captureTask: Task<Void, Never>?
     private let transcriber = Transcriber()
     private let systemCapture = SystemAudioCapture()
     private let micCapture = MicCapture()
@@ -145,11 +156,24 @@ final class AppState: ObservableObject {
     private var sessionStart = Date()
     private var utterances: [Speaker: Utterance] = [:]
     private var manualID = 1_000_000
+    private var silenceWatch: AnyCancellable?
     private var settingsWatch: AnyCancellable?
     private var lastWarmKey = ""
 
     private init() {
         wireAudio()
+        screen.onStop = { [weak self] in
+            guard let self else { return }
+            for i in self.answers.indices where !self.answers[i].screenText.isEmpty {
+                self.answers[i].screenText = ""
+            }
+        }
+        silenceWatch = settings.$silenceMs.removeDuplicates().sink { [weak self] ms in
+            guard let self else { return }
+            let sys = self.systemSegmenter, mic = self.micSegmenter
+            self.systemQueue.async { sys.silenceMs = ms }
+            self.micQueue.async { mic.silenceMs = ms + 180 }
+        }
         // A changed resume / model / connection: prepare the model connection again in the background.
         settingsWatch = settings.objectWillChange
             .debounce(for: .seconds(2), scheduler: RunLoop.main)
@@ -227,7 +251,7 @@ final class AppState: ObservableObject {
                     if micRequired { return false }
                 }
             } else {
-                showError(CaptureError.micDenied.localizedDescription)
+                showError(CaptureError.micDenied.localizedDescription,permission:true,target:.microphone)
                 if micRequired { return false }
             }
         }
@@ -236,6 +260,10 @@ final class AppState: ObservableObject {
 
     /// Problem that blocks answers right now (shown in the readiness checklist), nil = fine.
     var connectionProblem: String? {
+        if settings.backend.isLogin {
+            let account = AccountClient(backend:settings.backend)
+            if account.executable == nil { return "Не найден " + account.tool }
+        }
         if settings.backend == .api && settings.apiKey.trimmingCharacters(in: .whitespaces).isEmpty {
             return "Не задан API-ключ Anthropic"
         }
@@ -266,6 +294,8 @@ final class AppState: ObservableObject {
     }
 
     func loadSpeechModel() async {
+        modelLoading = true
+        defer { modelLoading = false }
         let model = settings.whisperModel
         modelReady = false
         modelFailed = false
@@ -368,7 +398,20 @@ final class AppState: ObservableObject {
         }
     }
 
-    func showError(_ text: String, permission: Bool = false) {
+    func showScreenError(_ error: Error) {
+        let ns = error as NSError
+        let denied = ns.code == SCStreamError.Code.userDeclined.rawValue
+            || ns.localizedDescription.localizedCaseInsensitiveContains("user declined TCC")
+            || !CGPreflightScreenCaptureAccess()
+        if denied {
+            showError("macOS не разрешила RedCast записывать экран. Проверьте доступ к записи экрана и системного звука.", permission:true)
+        } else {
+            showError("Захват приостановлен. " + error.localizedDescription)
+        }
+    }
+
+    func showError(_ text: String, permission: Bool = false, target: PermissionReset = .screen) {
+        permissionTarget = target
         errorMessage = text
         errorIsPermission = permission
     }
@@ -472,7 +515,7 @@ final class AppState: ObservableObject {
         queue(speaker).sync { rec.start(id: id) }
         recording.insert(speaker)
         recordingSince[speaker] = Date()
-        if !modelReady { Task { await loadSpeechModel() } }
+        if !modelReady && !modelLoading { Task { await loadSpeechModel() } }
     }
 
     private func finishRecording(_ speaker: Speaker) async {
@@ -535,9 +578,7 @@ final class AppState: ObservableObject {
         if utterances[u.speaker] === u { utterances[u.speaker] = nil }
         var texts: [String] = []
         for piece in u.pieces { texts.append(await piece.value.text) }
-        let text = texts.filter { !$0.isEmpty }.joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (Transcriber.collapseRepeats(text), Date().timeIntervalSince(started))
+        return (Transcriber.joinPieces(texts), Date().timeIntervalSince(started))
     }
 
     private func speechStarted(_ speaker: Speaker, id: Int) {
@@ -601,15 +642,16 @@ final class AppState: ObservableObject {
         let theirs = Self.words(recent)
         guard !mine.isEmpty, !theirs.isEmpty else { return false }
         let overlap = Double(mine.intersection(theirs).count) / Double(mine.count)
-        return overlap >= 0.6
+        return mine.count >= 3 && overlap >= 0.72
     }
 
     private func interviewerSaid(_ text: String, recognition: Double) {
         let now = Date()
         // Same question only if the interviewer paused briefly (< 4 s) mid-sentence and I haven't spoken since.
-        let continuing = currentQuestion != nil
+        let continuing = currentQuestion != nil && answers.last?.manual != true
             && lastMeSpeechAt < questionStartedAt
-            && now.timeIntervalSince(lastInterviewerFinalAt) < 4
+            && currentQuestion?.hasSuffix("?") != true
+            && now.timeIntervalSince(lastInterviewerFinalAt) < 2.2
             && now.timeIntervalSince(questionStartedAt) < 30
         lastInterviewerFinalAt = now
         if continuing, let q = currentQuestion {
@@ -620,6 +662,7 @@ final class AppState: ObservableObject {
         }
         let force = forceAnswerOnNextFinal
         forceAnswerOnNextFinal = false
+        if !force && (captureTask != nil || (answers.last?.manual == true && answers.last?.isStreaming == true)) { return }
         if settings.autoAnswer || force, let q = currentQuestion {
             ask(question: q, prompt: Prompts.question(context: context(before: questionStartedAt), question: q),
                 recognition: recognition, replaceCurrent: continuing)
@@ -646,42 +689,74 @@ final class AppState: ObservableObject {
         }
     }
 
-    func askManual(_ text: String) {
-        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    func askManual(_ text: String, once: Bool = false, previous: Bool = false, selected: Date? = nil) {
+        let q = text.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        currentQuestion = q
-        questionStartedAt = Date()
-        ask(question: q, prompt: Prompts.question(context: context(before: Date()), question: q), replaceCurrent: false)
-    }
-
-    func testConnection() {
-        ask(question: "Проверка связи", prompt: "Тест связи: ответь одним словом «работает».", replaceCurrent: false)
-    }
-
-    func solveScreenshot() {
-        Task {
-            do {
-                note = "Скриншот…"
-                let jpeg = try await ScreenGrabber.captureJPEG()
-                note = nil
-                ask(question: "Задача с экрана", prompt: Prompts.screenshot(context: context(before: Date()),
-                                                     customFormat: !settings.answerFormat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
-                    image: jpeg, replaceCurrent: false)
-            } catch {
-                note = nil
-                showError("Скриншот не удался — нужно разрешение «Запись экрана и системного звука». \(error.localizedDescription)",
-                          permission: true)
+        currentQuestion = nil
+        lastInterviewerFinalAt = .distantPast
+        errorMessage = nil
+        let speech = isListening ? context(before:Date()) : ""
+        let prompt = (speech.isEmpty ? "" : "Фон разговора:\n\(speech)\n\n") + "Запрос пользователя:\n" + q
+        stopAnswer()
+        if once || screen.active || selected != nil {
+            let backend = settings.backend
+            let started = Date()
+            let textOnly = backend == .googleAI || backend == .veniceWeb
+            let fastImage = !textOnly && settings.effort == "low"
+            note = "Читаю экран…"
+            captureTask = Task {
+                defer { if !Task.isCancelled { note = nil; captureTask = nil } }
+                do {
+                    let frame = try await screen.snapshot(previous:previous, selected:selected, fastImage:fastImage)
+                    try Task.checkCancellation()
+                    guard backend == settings.backend else { throw LLMError.message("Модель сменилась. Повторите запрос.") }
+                    if textOnly && frame.text.isEmpty {
+                        throw LLMError.message("Текст на экране не распознан. Увеличьте задание или выберите модель с изображениями.")
+                    }
+                    let info = previous || selected != nil ? "Экран в " + frame.time.formatted(date:.omitted,time:.standard) : "Текущий экран"
+                    let ocr = String(frame.text.prefix(textOnly ? 10000 : 4800))
+                    let data = ocr.isEmpty ? "\(info). Изучи изображение.\n" : "\(info). OCR может ошибаться. При расхождении верь изображению.\n<screen>\n\(ocr)\n</screen>\n\n"
+                    captureTask = nil
+                    ask(question:q,prompt:data + prompt,image:textOnly ? nil : frame.jpeg,replaceCurrent:false,
+                        manual:true,screenText:ocr,origin:info + (textOnly ? " · OCR" : ""), started:started)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if !Task.isCancelled { showScreenError(error) }
+                }
             }
+        } else {
+            ask(question:q,prompt:prompt,replaceCurrent:false,manual:true)
         }
     }
 
+    func testConnection() {
+        stopAnswer()
+        ask(question:"Проверка связи",prompt:"Ответь одним словом «работает».",replaceCurrent:false,manual:true,test:true)
+    }
+    func solveScreenshot() {
+        askManual("Реши задание на экране. Если задан вопрос с вариантами, укажи верный вариант.",once:true)
+    }
+    func importWebAnswer(_ id: UUID) {
+        guard let i = answers.firstIndex(where: { $0.id == id }), let prepared = answers[i].webPrompt else { return }
+        guard let text = NSPasteboard.general.string(forType:.string)?.trimmingCharacters(in:.whitespacesAndNewlines),
+              !text.isEmpty, text != prepared else { showError("Сначала скопируйте ответ в Venice."); return }
+        answers[i].text = String(text.prefix(60000))
+        answers[i].webPrompt = nil
+        answers[i].firstTokenSeconds = Date().timeIntervalSince(answers[i].startedAt)
+    }
+
     func stopAnswer() {
+        if captureTask != nil { captureTask?.cancel(); captureTask = nil; note = nil }
         answerTask?.cancel()
         markStopped()
     }
 
     func clear() {
         stopAnswer()
+        screen.stop()
+        forceAnswerOnNextFinal = false
+        lastInterviewerFinalAt = .distantPast
         entries.removeAll()
         answers.removeAll()
         partial.removeAll()
@@ -692,7 +767,7 @@ final class AppState: ObservableObject {
     // MARK: - Model
 
     private func context(before date: Date) -> String {
-        let recent = entries.filter { $0.date < date }.suffix(24)
+        let recent = entries.filter { $0.date < date && date.timeIntervalSince($0.date) < 900 }.suffix(24)
         var lines = recent.map { "[\($0.speaker.label)] \($0.text)" }
         // Keep the context compact → faster time-to-first-token.
         while lines.joined(separator: "\n").count > 6000, !lines.isEmpty { lines.removeFirst() }
@@ -706,6 +781,7 @@ final class AppState: ObservableObject {
 
     /// Client for the current connection: Claude API, Claude Code or an OpenAI-compatible provider.
     private var currentClient: LLMClient {
+        if settings.backend.isLogin { return AccountClient(backend:settings.backend) }
         if let p = settings.backend.provider {
             return OpenAICompatClient(provider: p, key: settings.providerKey, baseURL: settings.providerURL)
         }
@@ -717,7 +793,10 @@ final class AppState: ObservableObject {
     func prewarmLLM() {
         let req = makeRequest(text: "ping")
         lastWarmKey = warmKey
+        if settings.backend != .chatGPT { CodexPool.shared.shutdown() }
         switch settings.backend {
+        case .chatGPT:
+            DispatchQueue.global(qos:.utility).async { CodexPool.shared.prewarm() }
         case .api:
             guard !settings.apiKey.isEmpty else { return }
             let client = apiClient
@@ -751,11 +830,29 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func ask(question: String, prompt: String, image: Data? = nil, recognition: Double? = nil, replaceCurrent: Bool) {
+    private func ask(question: String, prompt: String, image: Data? = nil, recognition: Double? = nil, replaceCurrent: Bool,
+                     manual: Bool = false, test: Bool = false, screenText: String = "", origin: String = "", started: Date = Date()) {
         answerTask?.cancel()
         markStopped()
 
         var item = AnswerItem(question: question)
+        item.manual = manual
+        item.isTest = test
+        item.screenText = screen.active ? screenText : ""
+        item.startedAt = started
+        let provider = settings.backend.shortTitle
+        let format = settings.depth.rawValue
+        let mode = settings.effortTitle
+        let label = settings.modelTitle
+        let native = settings.backend == .chatGPT ? " (" + settings.effectiveEffort + ")" : ""
+        item.source = [provider, label, mode + native, format, origin].filter { !$0.isEmpty }.joined(separator:" · ")
+        let previous = replaceCurrent ? Array(answers.dropLast()) : answers
+        let history = test ? "" : Prompts.history(previous, includeScreen:manual && screen.active && (screenText.isEmpty || settings.effort != "low"))
+        var body = history.isEmpty ? "" : "Предыдущие сообщения чата:\n\(history)\n\n"
+        if !manual {
+            body += "Профиль: \(settings.resume)\nВакансия: \(settings.jobDescription)\nТермины: \(settings.vocabulary)\n"
+        }
+        body += prompt
         item.recognitionSeconds = recognition
         // Older answers fold into one line so the new one gets the whole window.
         for i in answers.indices { answers[i].expanded = false }
@@ -767,7 +864,19 @@ final class AppState: ObservableObject {
         }
         currentAnswerID = item.id
 
-        let request = makeRequest(text: prompt, image: image)
+        var request = makeRequest(text: body, image: image)
+        let answerID = item.id
+        request.onModel = { [weak self] model, effort in
+            guard let self, let index = self.answers.firstIndex(where: { $0.id == answerID && $0.isStreaming }) else { return }
+            self.answers[index].source = [provider,model,mode + " (" + effort + ")",format,origin]
+                .filter { !$0.isEmpty }.joined(separator:" · ")
+        }
+        if test { request.system = "Проверь связь." }
+        if settings.backend == .veniceWeb {
+            answers[answers.count - 1].webPrompt = request.system + "\n\n" + body
+            answers[answers.count - 1].isStreaming = false
+            return
+        }
         let client = currentClient
         let id = item.id
         answerTask = Task { [weak self] in
@@ -788,7 +897,7 @@ final class AppState: ObservableObject {
     }
 
     private func append(_ chunk: String, to id: UUID) {
-        guard let idx = answers.firstIndex(where: { $0.id == id }) else { return }
+        guard let idx = answers.firstIndex(where: { $0.id == id }), answers[idx].isStreaming else { return }
         if answers[idx].firstTokenSeconds == nil {
             answers[idx].firstTokenSeconds = Date().timeIntervalSince(answers[idx].startedAt)
         }
@@ -796,9 +905,9 @@ final class AppState: ObservableObject {
     }
 
     private func finish(_ id: UUID, error: String?) {
-        guard let idx = answers.firstIndex(where: { $0.id == id }) else { return }
+        guard let idx = answers.firstIndex(where: { $0.id == id }), answers[idx].isStreaming else { return }
         answers[idx].isStreaming = false
-        answers[idx].error = error
+        answers[idx].error = error ?? (answers[idx].text.isEmpty ? "Пустой ответ. Проверьте модель и лимит." : nil)
     }
 
     // MARK: - History
@@ -945,36 +1054,3 @@ extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
-// MARK: - Screenshot
-
-enum ScreenGrabber {
-    enum GrabError: Error { case noDisplay, encode }
-
-    /// Captures the display under the mouse pointer, without RedCast's own windows.
-    static func captureJPEG() async throws -> Data {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-        let screenID = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-        guard let display = content.displays.first(where: { $0.displayID == screenID }) ?? content.displays.first else {
-            throw GrabError.noDisplay
-        }
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let me = content.applications.filter { $0.processID == pid }
-        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
-
-        let config = SCStreamConfiguration()
-        let longEdge = Double(max(display.width, display.height))
-        let scale = min(2.0, 1568.0 / longEdge)   // Claude's sweet spot for image size
-        config.width = Int(Double(display.width) * scale)
-        config.height = Int(Double(display.height) * scale)
-        config.showsCursor = false
-
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        let rep = NSBitmapImageRep(cgImage: image)
-        guard let data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) else {
-            throw GrabError.encode
-        }
-        return data
-    }
-}

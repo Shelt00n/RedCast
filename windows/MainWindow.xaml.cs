@@ -25,7 +25,7 @@ public partial class MainWindow : Window
     public HotKeyManager HotKeys { get; }
     IntPtr _hwnd;
     bool _compact, _clickThrough, _transcriptVisible = true, _pulsing;
-    double _expandedHeight = 680;
+    double _expandedHeight = 740;
     HotKeyAction? _recordingHotKey;
     Button? _recordingButton;
     readonly List<Border> _sysBars = new(), _micBars = new();
@@ -34,6 +34,10 @@ public partial class MainWindow : Window
     const string GPlay = "", GStop = "", GHeadphones = "", GMic = "",
                  GClose = "", GChevronDown = "", GChevronRight = "",
                  GCheck = "", GWarn = "", GClock = "", GGear = "", GBack = "";
+
+    readonly ModelDirectory _directory = ModelDirectory.Shared;
+    System.Threading.CancellationTokenSource? _accountJob;
+    bool _loadingChoices;
 
     static readonly Dictionary<string, string> ModelNotes = new()
     {
@@ -71,7 +75,13 @@ public partial class MainWindow : Window
         BuildMeter(MicMeter, _micBars);
         BuildModelRows();
         BuildEffortRow();
+        BuildDepthRows();
         BuildFormatPresets();
+        _state.Screen.PropertyChanged += (_, _) => Dispatcher.BeginInvoke(UpdateScreen);
+        _directory.PropertyChanged += (_, _) => Dispatcher.BeginInvoke(UpdateChoices);
+        UpdateScreen();
+        UpdateChoices();
+        _directory.Update(_s);
 
         ApiKeyBox.Password = _s.ApiKey;
         _state.PropertyChanged += (_, e) => Dispatcher.BeginInvoke(() => OnStateChanged(e.PropertyName));
@@ -144,6 +154,7 @@ public partial class MainWindow : Window
             case nameof(AppState.Note):
             case nameof(AppState.PhaseTitle):
             case nameof(AppState.ModelReady):
+            case nameof(AppState.ModelLoading):
             case nameof(AppState.ModelFailed):
             case nameof(AppState.ModelStatus):
             case nameof(AppState.ShowProgress):
@@ -163,11 +174,17 @@ public partial class MainWindow : Window
                 if (_hwnd != IntPtr.Zero) Native.SetHiddenFromCapture(_hwnd, _s.HideFromCapture);
                 break;
             case nameof(AppSettings.Backend):
+                _accountJob?.Cancel();
+                AccountStatus.Visibility = Visibility.Collapsed;
+                _directory.Update(_s);
+                goto case nameof(AppSettings.ProviderModel);
             case nameof(AppSettings.ProviderKey):
             case nameof(AppSettings.ProviderModel):
             case nameof(AppSettings.ApiKey):
             case nameof(AppSettings.ClaudePath):
+            case nameof(AppSettings.Choices):
                 UpdateBackendPanels();
+                UpdateChoices();
                 UpdateReadiness();
                 UpdateHeader();
                 break;
@@ -178,6 +195,10 @@ public partial class MainWindow : Window
                 break;
             case nameof(AppSettings.Effort):
                 BuildEffortRow();
+                UpdateHeader();
+                break;
+            case nameof(AppSettings.Depth):
+                BuildDepthRows();
                 break;
             case nameof(AppSettings.AnswerFormat):
                 BuildFormatPresets();
@@ -223,6 +244,7 @@ public partial class MainWindow : Window
         UpdateBackendPanels();
         UpdateReadiness();
         UpdateCompactText();
+        UpdateStopButton();
     }
 
     void UpdateHeader()
@@ -235,27 +257,13 @@ public partial class MainWindow : Window
 
         PhaseText.Text = _state.PhaseTitle;
         PhaseTimer.Text = _state.RecordingInterviewer ? _state.ElapsedInterviewer : _state.RecordingMe ? _state.ElapsedMe : "";
-        string subtitle;
-        if (_state.ShowProgress || (!_state.ModelReady && !_state.ModelFailed)) subtitle = _state.ModelStatus;
-        else if (_state.ModelFailed) subtitle = "Ошибка модели речи — откройте настройки";
-        else subtitle = $"{BackendShort()} · {ModelShort()} · {(_s.IsManual ? "по кнопкам" : "авто")}";
-        SubtitleText.Text = subtitle;
+        SubtitleText.Text = $"{BackendShort()} · {ModelShort()} · {_s.EffortTitle}";
         Meters.Visibility = onAir ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    string BackendShort() => _s.Backend switch
-    {
-        "api" => "Claude API",
-        "claudecode" => "Claude · подписка",
-        _ => _s.ActiveProvider?.Title.Split(" — ")[0] ?? _s.Backend,
-    };
+    string BackendShort() => Catalog.BackendShort(_s.Backend);
 
-    string ModelShort()
-    {
-        if (_s.ActiveProvider != null) return _s.ProviderModel.Length > 0 ? _s.ProviderModel : "модель не выбрана";
-        var m = Catalog.Models.FirstOrDefault(o => o.Id == _s.Model);
-        return m?.Title.Split(" —")[0] ?? _s.Model;
-    }
+    string ModelShort() => _s.ModelTitle.Length > 0 ? _s.ModelTitle : "выберите модель";
 
     /// <summary>The tally breathes while on air.</summary>
     void SetPulse(bool on)
@@ -367,7 +375,10 @@ public partial class MainWindow : Window
         SpeechIcon.Foreground = _state.ModelReady ? R("Positive") : _state.ModelFailed ? R("Warning") : R("Fg3");
         var lang = Catalog.SpeechLanguages.FirstOrDefault(o => o.Id == _s.SpeechLanguage)?.Title ?? "";
         SpeechDetail.Text = _state.ModelReady ? $"Whisper на этом ПК · {lang}" : _state.ModelStatus;
-        SpeechAction.Visibility = _state.ModelFailed ? Visibility.Visible : Visibility.Collapsed;
+        SpeechIcon.Text = _state.ModelReady ? GCheck : _state.ModelFailed ? GWarn : _state.ModelLoading ? GClock : "\uE896";
+        bool canLoad = !_state.ModelReady && !_state.ModelLoading;
+        SpeechAction.Visibility = canLoad ? Visibility.Visible : Visibility.Collapsed;
+        SpeechAction.Content = _state.ModelFailed ? "Скачать заново" : "Загрузить";
 
         var problem = _state.ConnectionProblem;
         AiIcon.Text = problem == null ? GCheck : GWarn;
@@ -491,8 +502,21 @@ public partial class MainWindow : Window
         static Visibility V(bool b) => b ? Visibility.Visible : Visibility.Collapsed;
         ApiPanel.Visibility = V(_s.Backend == "api");
         CliPanel.Visibility = V(_s.Backend == "claudecode");
-        ClaudeModelPanel.Visibility = V(p == null);
+        ClaudeModelPanel.Visibility = V(_s.Backend is "api" or "claudecode");
         ProviderPanel.Visibility = V(p != null);
+        AccountPanel.Visibility = V(_s.IsLogin);
+        VeniceWebPanel.Visibility = V(_s.Backend == "veniceweb");
+        ChoicesPanel.Visibility = V(_s.IsLogin || p != null);
+        EffortNote.Text = EffortNoteText();
+        if (_s.IsLogin)
+        {
+            var account = new AccountClient(_s.Backend);
+            bool found = account.Executable != null;
+            AccountLogin.Content = !found ? "Установить " + account.Tool : account.Google ? "Войти через Google" : "Войти через ChatGPT";
+            AccountHint.Text = account.Google
+                ? "Через agy и доступный лимит аккаунта Google. Для экрана отправляется распознанный текст. Выберите вариант Gemini из списка или оставьте выбор CLI."
+                : "Используется лимит Codex в ChatGPT. Ключ API не нужен. Если браузер не открылся, выполните codex login в PowerShell.";
+        }
         if (_s.Backend == "claudecode")
         {
             bool installed = _state.ConnectionProblem != "Claude Code не найден";
@@ -508,6 +532,245 @@ public partial class MainWindow : Window
         if (ProviderKeyBox.Password != _s.ProviderKey) ProviderKeyBox.Password = _s.ProviderKey;
         _loadingProviderKey = false;
     }
+
+    string EffortNoteText()
+    {
+        if (_s.Backend == "chatgpt")
+        {
+            if (_s.Choice is AvailableModel model && model.Efforts.Count > 0)
+            {
+                var modes = Catalog.Efforts.Select(o => model.Effective(o.Id)).Distinct().Count();
+                return "Для " + model.Title + " выбран уровень " + _s.EffectiveEffort + ". Длина ответа задаётся отдельно." +
+                       (modes < 3 ? " Часть режимов совпадает из-за ограничений модели." : "");
+            }
+            return "В режиме «Быстро» выбирается минимальный уровень модели, в «Максимум» — наивысший. Длина ответа задаётся в чате.";
+        }
+        if (_s.Backend == "googleai")
+            return "Уровень Gemini задаётся вариантом модели в списке. Кнопки меняют требования к решению и проверке.";
+        if (_s.Backend == "veniceweb" || _s.ActiveProvider is { Reasoning: false })
+            return "Меняются инструкции по решению и проверке. Отдельный параметр глубины этому сервису не отправляется.";
+        return "Глубина и длина независимы. «Максимум» добавляет проверку и может занимать больше времени.";
+    }
+
+    /// <summary>The model list (login backends and API providers) in Settings → ИИ.</summary>
+    void UpdateChoices()
+    {
+        if (!_s.IsLogin && _s.ActiveProvider == null) return;
+        _loadingChoices = true;
+        var items = new List<AvailableModel>();
+        if (_s.IsLogin) items.Add(new AvailableModel("", "По умолчанию", new(), false, false));
+        else if (_s.ProviderModel.Length == 0) items.Add(new AvailableModel("", "Выберите модель", new(), false, false));
+        if (_s.ProviderModel.Length > 0 && _s.Choices.All(m => m.Id != _s.ProviderModel))
+            items.Add(new AvailableModel(_s.ProviderModel, _s.ProviderModel, new(), false, false));
+        items.AddRange(_s.Choices.Select(m => m with { Title = m.MenuLabel + (_s.Backend == "chatgpt" && m.Vision ? "  · экран" : "") }));
+        ChoicesCombo.ItemsSource = items;
+        ChoicesCombo.SelectedValue = _s.ProviderModel;
+        _loadingChoices = false;
+        ChoicesRefresh.IsEnabled = !_directory.Busy;
+        ChoicesRefresh.Content = _directory.Busy ? "Загрузка…" : "Обновить";
+        string message = _directory.Message;
+        if (_s.Backend == "chatgpt" && _s.Choice is { Vision: false })
+            message = (message.Length > 0 ? message + " " : "") + "Эта модель работает только с текстом. Для снимков выберите модель со значком экрана.";
+        ChoicesMessage.Text = message;
+        ChoicesMessage.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        EffortNote.Text = EffortNoteText();
+        UpdateHeader();
+    }
+
+    void Choices_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (_loadingChoices || ChoicesCombo.SelectedValue is not string id) return;
+        _s.ProviderModel = id;
+        UpdateChoices();
+    }
+
+    void ChoicesRefresh_Click(object s, RoutedEventArgs e) => _directory.Update(_s, force: true);
+
+    /// <summary>«Войти через ChatGPT / Google» (or install the CLI) and «Проверить вход».</summary>
+    async void RunAccount(bool login)
+    {
+        var account = new AccountClient(_s.Backend);
+        if (login && account.Executable == null)
+        {
+            Process.Start(new ProcessStartInfo { FileName = account.InstallUrl, UseShellExecute = true });
+            return;
+        }
+        _accountJob?.Cancel();
+        var job = new System.Threading.CancellationTokenSource();
+        _accountJob = job;
+        AccountStatus.Visibility = Visibility.Visible;
+        AccountStatus.Text = login ? "Завершите вход в браузере…" : "Проверяю вход…";
+        AccountLogin.IsEnabled = false;
+        try
+        {
+            if (login) await account.LoginAsync(job.Token);
+            await account.CheckLoginAsync(job.Token);
+            if (job.IsCancellationRequested || account.Backend != _s.Backend) return;
+            if (!account.Google)
+            {
+                CodexPool.Shared.Shutdown();
+                CodexPool.Shared.Prewarm();
+            }
+            _directory.Update(_s, force: true);
+            AccountStatus.Text = account.Google ? "Google подключён" : "Вход через ChatGPT подтверждён";
+            UpdateReadiness();
+        }
+        catch (Exception ex)
+        {
+            if (!job.IsCancellationRequested) AccountStatus.Text = ex.Message;
+        }
+        finally
+        {
+            if (_accountJob == job) AccountLogin.IsEnabled = true;
+        }
+    }
+
+    void AccountLogin_Click(object s, RoutedEventArgs e) => RunAccount(login: true);
+    void AccountCheck_Click(object s, RoutedEventArgs e) => RunAccount(login: false);
+
+    void VeniceOpen_Click(object s, RoutedEventArgs e) =>
+        Process.Start(new ProcessStartInfo { FileName = "https://venice.ai/chat", UseShellExecute = true });
+
+    void VeniceCopy_Click(object s, RoutedEventArgs e)
+    {
+        if ((s as FrameworkElement)?.DataContext is not AnswerItem a || a.WebPrompt == null) return;
+        try { Clipboard.SetText(a.WebPrompt); } catch { return; }
+        VeniceOpen_Click(s, e);
+    }
+
+    void VenicePaste_Click(object s, RoutedEventArgs e)
+    {
+        if ((s as FrameworkElement)?.DataContext is AnswerItem a) _state.ImportWebAnswer(a);
+    }
+
+    void BuildDepthRows()
+    {
+        foreach (var row in new[] { DepthRow, DepthRow2 })
+        {
+            row.Children.Clear();
+            foreach (var o in Catalog.Depths)
+            {
+                var btn = new Button { Style = S("SegBtn"), Content = o.Title, Tag = _s.Depth == o.Id ? "on" : null };
+                if (row == DepthRow) { btn.Height = btn.MinHeight = 24; }
+                var id = o.Id;
+                btn.Click += (_, _) => _s.Depth = id;
+                row.Children.Add(btn);
+            }
+        }
+    }
+
+    /// <summary>Header: the model and depth for the next answer.</summary>
+    void ModelMenu_Click(object s, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = ModelMenuButton, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        MenuItem Item(string header, bool check, Action click, bool enabled = true)
+        {
+            var item = new MenuItem { Header = header, IsCheckable = false, IsChecked = check, IsEnabled = enabled };
+            item.Click += (_, _) => click();
+            return item;
+        }
+        if (_s.Backend is "api" or "claudecode")
+        {
+            foreach (var m in Catalog.Models)
+            {
+                var id = m.Id;
+                menu.Items.Add(Item(m.Title.Split(" —")[0], _s.Model == id, () => _s.Model = id));
+            }
+            menu.Items.Add(new Separator());
+        }
+        else if (_s.Backend != "veniceweb")
+        {
+            if (_s.IsLogin) menu.Items.Add(Item("По умолчанию", _s.ProviderModel.Length == 0, () => _s.ProviderModel = ""));
+            if (_s.ProviderModel.Length > 0 && _s.Choices.All(c => c.Id != _s.ProviderModel))
+                menu.Items.Add(Item(_s.ProviderModel, true, () => { }));
+            foreach (var row in _s.Choices.Take(40))
+            {
+                var id = row.Id;
+                menu.Items.Add(Item(row.MenuLabel + (_s.Backend == "chatgpt" && row.Vision ? "  · экран" : ""), _s.ProviderModel == id, () => _s.ProviderModel = id));
+            }
+            menu.Items.Add(Item(_directory.Busy ? "Загрузка…" : "Обновить список", false, () => _directory.Update(_s, force: true), !_directory.Busy));
+            menu.Items.Add(new Separator());
+        }
+        foreach (var o in Catalog.Efforts)
+        {
+            var id = o.Id;
+            menu.Items.Add(Item(o.Title, _s.Effort == id, () => _s.Effort = id));
+        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Настройки ИИ…", false, () => { ShowSettings(); SelectSection("model"); }));
+        menu.IsOpen = true;
+    }
+
+    /// <summary>«Экран»: watch a display; while watching — ask about an earlier frame or stop.</summary>
+    void ScreenMenu_Click(object s, RoutedEventArgs e)
+    {
+        var screen = _state.Screen;
+        var menu = new ContextMenu { PlacementTarget = ScreenMenuButton, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+        var question = ManualInput.Text.Trim();
+        if (screen.Active)
+        {
+            var stop = new MenuItem { Header = "Остановить и очистить кадры" };
+            stop.Click += (_, _) => screen.Stop();
+            menu.Items.Add(stop);
+            var prev = new MenuItem { Header = "Спросить о предыдущем кадре", IsEnabled = screen.Frames.Count >= 2 && question.Length > 0 };
+            prev.Click += (_, _) => { _state.AskManual(question, previous: true); ManualInput.Clear(); };
+            menu.Items.Add(prev);
+            var pick = new MenuItem { Header = "Выбрать кадр для вопроса", IsEnabled = question.Length > 0 && screen.Frames.Count > 0 };
+            foreach (var frame in screen.Frames.Reverse())
+            {
+                var time = frame.Time;
+                var item = new MenuItem { Header = frame.TimeLabel };
+                item.Click += (_, _) => { _state.AskManual(question, selected: time); ManualInput.Clear(); };
+                pick.Items.Add(item);
+            }
+            menu.Items.Add(pick);
+            menu.Items.Add(new Separator());
+        }
+        menu.Items.Add(new MenuItem { Header = "Снимок каждые 3 с · отправка с вопросом в чате", IsEnabled = false });
+        var displays = ScreenContext.Displays;
+        for (int i = 0; i < displays.Length; i++)
+        {
+            var d = displays[i];
+            var item = new MenuItem { Header = "Наблюдать · " + ScreenContext.Title(d, i) };
+            item.Click += (_, _) => screen.Start(d);
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    void UpdateScreen()
+    {
+        var screen = _state.Screen;
+        var v = screen.Active ? Visibility.Visible : Visibility.Collapsed;
+        ScreenStop.Visibility = HeaderScreen.Visibility = CompactScreen.Visibility = v;
+        HeaderScreen.ToolTip = CompactScreen.ToolTip = "Остановить захват · " + screen.Name;
+        ScreenMenuText.Text = screen.Active ? "Экран вкл." : "Экран";
+        ScreenMenuText.Foreground = ScreenMenuIcon.Foreground = screen.Active ? R("Warning") : R("Fg2");
+        ScreenMenuIcon.Text = screen.Active ? "\uE7C8" : "\uE7F4";
+        ScreenMenuButton.ToolTip = screen.Active ? screen.Name + " · каждый текстовый запрос включает экран"
+                                                 : "Выберите дисплей, чтобы добавить его к вопросам в чате";
+    }
+
+    void StopScreen_Click(object s, RoutedEventArgs e) => _state.Screen.Stop();
+
+    void UpdateStopButton()
+    {
+        bool streaming = _state.Answers.LastOrDefault()?.IsStreaming == true;
+        StopAnswerButton.Visibility = streaming && ManualInput.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void ManualInput_TextChanged(object s, TextChangedEventArgs e) => UpdateStopButton();
+    void StopAnswer_Click(object s, RoutedEventArgs e) => _state.StopAnswer();
+
+    void Camera_Click(object s, RoutedEventArgs e)
+    {
+        var q = ManualInput.Text.Trim();
+        if (q.Length == 0) _state.SolveScreenshot();
+        else { _state.AskManual(q, once: true); ManualInput.Clear(); }
+    }
+
+    void SpeechFast_Click(object s, RoutedEventArgs e) { _s.SilenceMs = 450; _s.PreciseTerms = false; }
+    void SpeechPrecise_Click(object s, RoutedEventArgs e) { _s.SilenceMs = 750; _s.PreciseTerms = true; }
 
     void ProviderKey_Changed(object s, RoutedEventArgs e)
     {
@@ -800,6 +1063,7 @@ public partial class MainWindow : Window
     /// <summary>✕ hides the window to the tray; RedCast keeps running.</summary>
     public void HideToTray()
     {
+        _state.Screen.Stop();
         Hide();
         ((App)Application.Current).ShowTrayHint();
     }
@@ -841,7 +1105,7 @@ public partial class MainWindow : Window
             "small" => (400.0, 500.0),
             "large" => (680.0, 880.0),
             "tall" => (Math.Max(Width, 480), wa.Height - 16),
-            _ => (480.0, 680.0),
+            _ => (540.0, 740.0),
         };
         Width = Math.Min(w, wa.Width - 16);
         Height = Math.Min(h, wa.Height - 16);
@@ -873,9 +1137,19 @@ public partial class MainWindow : Window
         UpdateTranscript();
     }
 
+    /// <summary>Enter sends, Shift+Enter starts a new line.</summary>
     void ManualInput_KeyDown(object s, KeyEventArgs e)
     {
         if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+        {
+            int at = ManualInput.CaretIndex;
+            ManualInput.Text = ManualInput.Text.Insert(at, Environment.NewLine);
+            ManualInput.CaretIndex = at + Environment.NewLine.Length;
+            return;
+        }
+        if (ManualInput.Text.Trim().Length == 0) return;
         _state.AskManual(ManualInput.Text);
         ManualInput.Clear();
     }

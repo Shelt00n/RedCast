@@ -15,6 +15,9 @@ namespace RedCast.Core;
 
 public sealed record LLMRequest(string System, string Text, byte[]? ImageJpeg, string Model, string Effort, bool FastMode)
 {
+    /// <summary>The model and level actually used (Codex reports them when the turn starts). Any thread.</summary>
+    public Action<string, string>? OnModel { get; init; }
+
     public JsonArray ContentBlocks()
     {
         var arr = new JsonArray();

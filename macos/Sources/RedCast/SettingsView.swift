@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import Carbon
 import PDFKit
@@ -183,11 +184,23 @@ struct ModelSettings: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var ui: OverlayController
 
-    private static let modelNotes: [String: String] = [
-        "claude-opus-5-5": "Самый умный. Первые слова примерно через 2 с",
-        "claude-sonnet-5-5": "Быстрый и умный: ~1 с. Лучший выбор для живого собеседования",
-        "claude-haiku-5-5": "Самый быстрый и дешёвый, проще в рассуждениях",
-    ]
+    private var effortNote: String {
+        if settings.backend == .chatGPT {
+            if let model = settings.choice, !model.efforts.isEmpty {
+                let modes = Set(Catalog.efforts.map { model.effective($0.id) })
+                let note = modes.count < 3 ? " Часть режимов совпадает из-за ограничений модели." : ""
+                return "Для " + model.title + " выбран уровень " + settings.effectiveEffort + ". Длина ответа задаётся отдельно." + note
+            }
+            return "В режиме «Быстро» выбирается минимальный уровень модели, в «Максимум» — наивысший. Длина ответа задаётся в чате."
+        }
+        if settings.backend == .googleAI {
+            return "Уровень Gemini задаётся вариантом модели в списке. Кнопки меняют требования к решению и проверке."
+        }
+        if settings.backend == .veniceWeb || settings.backend.provider?.reasoning == false {
+            return "Меняются инструкции по решению и проверке. Отдельный параметр глубины этому сервису не отправляется."
+        }
+        return "Глубина и длина независимы. «Максимум» добавляет проверку и может занимать больше времени."
+    }
 
     var body: some View {
         SettingsCard(title: "Подключение") {
@@ -198,8 +211,13 @@ struct ModelSettings: View {
             .pickerStyle(.menu)
             .frame(maxWidth: .infinity)
 
-            if let p = settings.backend.provider {
-                ProviderSettings(provider: p)
+            if settings.backend.isLogin {
+                AccountPanel(account:AccountClient(backend:settings.backend)).id(settings.backend)
+            } else if settings.backend == .veniceWeb {
+                Link("Открыть Venice и войти",destination:URL(string:"https://venice.ai/chat")!)
+                Hint(text:"Веб-чат по подписке. Скопируйте подготовленный запрос в Venice, затем вставьте ответ в карточку. Передаётся текст, включая OCR. Для автоматического режима есть отдельный Venice API.")
+            } else if let p = settings.backend.provider {
+                ProviderSettings(provider: p).id(p.id)
             } else if settings.backend == .api {
                 SecureField("", text: $settings.apiKey, prompt: Text("Ключ sk-ant-…").foregroundColor(Theme.fg3))
                     .fieldStyle(mono: true)
@@ -223,41 +241,15 @@ struct ModelSettings: View {
             }
         }
 
-        if settings.backend.provider == nil {
-            SettingsCard(title: "Модель") {
-                VStack(spacing: 2) {
-                    ForEach(Catalog.claudeModels) { m in
-                        let selected = settings.model == m.id
-                        Button { settings.model = m.id } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(selected ? Theme.fg : Theme.fg3)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.title.components(separatedBy: " —").first ?? m.title)
-                                        .font(.system(size: 13, weight: .medium))
-                                    Text(Self.modelNotes[m.id] ?? "").font(.system(size: 11.5)).foregroundStyle(Theme.fg3)
-                                }
-                                Spacer()
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Theme.raised : .clear))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
+        if settings.backend == .api || settings.backend == .claudeCode {
+            SettingsCard(title: "Модель") { ModelMenu() }
         }
 
-        SettingsCard(title: "Глубина размышлений",
-                     footer: "«Быстро» — ответ начинается сразу. Глубже — точнее на сложных задачах, но дольше.") {
+        SettingsCard(title: "Глубина размышлений", footer: effortNote) {
             Segmented(selection: settings.effort, items: Catalog.efforts.map { (value: $0.id, title: $0.title) }) {
                 settings.effort = $0
             }
         }
-
         Button {
             ui.tab = .hints
             state.testConnection()
@@ -273,9 +265,6 @@ struct ProviderSettings: View {
     let provider: Provider
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var state: AppState
-    @State private var models: [String] = []
-    @State private var loading = false
-
     var body: some View {
         if provider.needsKey {
             SecureField("", text: $settings.providerKey, prompt: Text("Ключ \(provider.shortName)").foregroundColor(Theme.fg3))
@@ -287,44 +276,8 @@ struct ProviderSettings: View {
                       prompt: Text("Адрес сервера").foregroundColor(Theme.fg3))
                 .fieldStyle(mono: true)
         }
-        HStack(spacing: 8) {
-            TextField("", text: Binding(get: { settings.providerModel }, set: { settings.providerModel = $0 }),
-                      prompt: Text("ID модели").foregroundColor(Theme.fg3))
-                .fieldStyle(mono: true)
-            if loading {
-                ProgressView().controlSize(.small)
-            } else if models.isEmpty {
-                Button("Список моделей") { Task { await load() } }
-                    .buttonStyle(RCButtonStyle(height: 30, padding: 10, fontSize: 12))
-                    .help("Загрузить модели, доступные по этому ключу")
-            } else {
-                Menu("Выбрать") {
-                    ForEach(models, id: \.self) { id in
-                        Button(id) { settings.providerModel = id }
-                    }
-                }
-                .fixedSize()
-            }
-        }
-        Hint(text: "Для задач со скриншота нужна модель, которая понимает изображения. Для скорости берите «быстрые» версии (flash, mini, turbo).")
-            .onChange(of: provider.id) { models = [] }
-    }
-
-    private func load() async {
-        loading = true
-        defer { loading = false }
-        do {
-            let list = try await OpenAICompatClient(provider: provider, key: settings.providerKey,
-                                                    baseURL: settings.providerURL).listModels()
-            if list.isEmpty {
-                state.showError(provider.local
-                    ? "Сервер не вернул ни одной модели. Скачайте или загрузите модель и попробуйте снова."
-                    : "Провайдер не вернул ни одной модели для этого ключа.")
-            }
-            models = list
-        } catch {
-            state.showError("Список моделей: " + error.localizedDescription)
-        }
+        ModelMenu()
+        Hint(text:"Обновите список после смены ключа или адреса. Для задач с экрана нужна поддержка изображений.")
     }
 }
 
@@ -336,12 +289,19 @@ struct SpeechSettings: View {
 
     var body: some View {
         SettingsCard(title: "Распознавание") {
-            SettingRow(title: "Язык собеседования") {
+            SettingRow(title:"Язык речи") {
                 Picker("", selection: $settings.speechLanguage) {
                     ForEach(SpeechLanguage.allCases) { Text($0.title).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
+            HStack(spacing:6) {
+                Button("Быстрый отклик") { settings.silenceMs = 450; settings.preciseTerms = false }
+                    .buttonStyle(RCButtonStyle(height:28,padding:9,fontSize:12))
+                Button("Больше точности") { settings.silenceMs = 750; settings.preciseTerms = true }
+                    .buttonStyle(RCButtonStyle(height:28,padding:9,fontSize:12))
+            }
+            Hint(text:"Для одного языка выберите его вручную. Быстрый режим ждёт 450 мс, точный даёт паузу 750 мс и учитывает словарь при распознавании.")
             SettingRow(title: "Модель Whisper") {
                 Picker("", selection: $settings.whisperModel) {
                     ForEach(Catalog.whisperModels) { Text($0.title).tag($0.id) }
@@ -455,16 +415,17 @@ struct AnswerSettings: View {
 
     var body: some View {
         SettingsCard(title: "Формат ответа") {
+            Segmented(selection:settings.depth,items:AnswerDepth.allCases.map { ($0,$0.rawValue) }) { settings.depth = $0 }
             HStack(spacing: 4) {
                 ForEach(AnswerFormatPreset.all) { p in
                     let selected = settings.answerFormat == p.text
                     Button(Self.shortTitle(p)) { settings.answerFormat = p.text }
                         .buttonStyle(RCButtonStyle(kind: .ghost, selected: selected, height: 24, padding: 7, fontSize: 11.5, radius: 7))
                         .fixedSize()
-                        .help(p.text.isEmpty ? "Главный тезис, 2–5 пунктов, код при необходимости" : p.text)
+                        .help(p.text.isEmpty ? "Подбирать структуру по задаче" : p.text)
                 }
             }
-            TextArea(text: $settings.answerFormat, height: 84, placeholder: "Пусто — стандартный формат: главный тезис, 2–5 пунктов, код при необходимости")
+            TextArea(text: $settings.answerFormat, height: 84, placeholder: "Структура по задаче. Например, «сначала ответ, затем расчёт»")
             Hint(text: "Опишите своими словами, как отвечать: длина, стиль, списки или сплошной текст, нужен ли код. Применяется ко всем ответам, включая задачи и скриншоты.")
             SettingsDivider()
             SettingRow(title: "Язык подсказок") {
@@ -475,7 +436,7 @@ struct AnswerSettings: View {
             }
         }
 
-        SettingsCard(title: "Профиль", footer: "Ответы опираются на ваш реальный опыт. Резюме и вакансия кэшируются у модели и не замедляют ответы.") {
+        SettingsCard(title: "Профиль", footer: "Ответы опираются на ваш реальный опыт. Резюме и вакансия добавляются к вопросам из разговора.") {
             editor("Резюме", text: $settings.resume, height: 110, importable: true)
             editor("Вакансия", text: $settings.jobDescription, height: 80, importable: true)
             editor("Дополнительно о себе", text: $settings.extraInstructions, height: 50, importable: false,
@@ -596,8 +557,8 @@ struct HotKeySettings: View {
 struct HotKeyRow: View {
     let action: HotKeyAction
     @EnvironmentObject var hotkeys: HotKeyStore
-    @State private var recording = false
-    @State private var monitor: Any?
+    @RCState private var recording = false
+    @RCState private var monitor: Any?
 
     private static let functionKeys: Set<Int> = [
         kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12,
@@ -663,6 +624,32 @@ struct HotKeyRow: View {
 struct AboutSettings: View {
     @EnvironmentObject var state: AppState
 
+    private func resetButton(_ kind: PermissionReset, _ icon: String) -> some View {
+        Button { kind.confirm() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: icon).frame(width: 16)
+                    .foregroundStyle(kind == .all ? Theme.negative : Theme.fg2)
+                Text(kind.title).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+        }
+        .buttonStyle(RCButtonStyle(kind: kind == .all ? .live : .secondary, height: 34, padding: 10, fontSize: 12.5))
+        .disabled(state.resetInProgress)
+        .help(kind.detail)
+    }
+
+    private var individualResets: some View {
+        Group {
+            resetButton(.screen, "display")
+            resetButton(.microphone, "mic")
+            if #available(macOS 15, *) {
+                resetButton(.audio, "speaker.wave.2")
+            }
+        }
+    }
+
     var body: some View {
         SettingsCard(title: "Обновления") {
             SettingRow(title: "RedCast \(Updater.currentVersion)", hint: state.updateStatus.isEmpty ? nil : state.updateStatus) {
@@ -680,19 +667,23 @@ struct AboutSettings: View {
                 Hint(text: "RedCast скачает новую версию с GitHub, заменит себя и перезапустится. Настройки, резюме и модель речи сохранятся.")
             }
         }
-
         SettingsCard(title: "Разрешения macOS") {
-            if Updater.isRunningAppLocallySigned {
-                Hint(text: "Подпись постоянная: разрешения сохраняются после обновлений.")
-            } else {
-                Hint(text: "Подпись временная: после обновлений macOS может снова спрашивать доступ." + (Updater.lastSigningError.map { " Ошибка: \($0)" } ?? ""),
-                     warning: true)
+            if state.resetInProgress {
+                HStack { ProgressView().controlSize(.small); Hint(text:"Сбрасываю разрешения…") }
+            } else if let note = state.resetNotice {
+                Hint(text:note)
             }
+            VStack(spacing: 7) {
+                individualResets
+                resetButton(.all, "arrow.counterclockwise")
+            }
+            Hint(text: "Для скриншотов, наблюдения за экраном и звука созвона используйте «Сбросить запись экрана». Сброс действует только на RedCast.")
+            SettingsDivider()
             HStack(spacing: 6) {
-                Button("Сбросить разрешение на звук") { Updater.resetScreenPermissionAndRelaunch() }
-                    .buttonStyle(RCButtonStyle(height: 28, padding: 10, fontSize: 12))
-                Button("Настройки конфиденциальности") { state.openPrivacySettings("Privacy_ScreenCapture") }
-                    .buttonStyle(RCButtonStyle(kind: .ghost, height: 28, padding: 10, fontSize: 12))
+                Button("Экран и звук ↗") { state.openPrivacySettings("Privacy_ScreenCapture") }
+                    .buttonStyle(RCButtonStyle(kind: .ghost, height: 26, padding: 7, fontSize: 12))
+                Button("Микрофон ↗") { state.openPrivacySettings("Privacy_Microphone") }
+                    .buttonStyle(RCButtonStyle(kind: .ghost, height: 26, padding: 7, fontSize: 12))
             }
         }
 

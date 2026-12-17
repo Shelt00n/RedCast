@@ -1,7 +1,9 @@
 import Foundation
+import Combine
 import Security
 
 enum Backend: String, CaseIterable, Identifiable {
+    case chatGPT, googleAI, veniceWeb, venice
     case api
     case claudeCode
     // OpenAI-compatible providers (ids match Providers.all and the Windows version)
@@ -10,16 +12,23 @@ enum Backend: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .chatGPT: return "ChatGPT · вход через Codex"
+        case .googleAI: return "Gemini · вход через Google Antigravity"
+        case .veniceWeb: return "Venice · веб-чат без ключа (вручную)"
         case .api: return "Claude — Anthropic API, ключ (самый быстрый)"
         case .claudeCode: return "Claude — подписка Pro/Max через Claude Code"
         default: return provider?.title ?? rawValue
         }
     }
+    var isLogin: Bool { self == .chatGPT || self == .googleAI }
     var provider: Provider? { Providers.find(rawValue) }
 
     /// Short name for the header: «Claude · подписка», «Gemini»…
     var shortTitle: String {
         switch self {
+        case .chatGPT: return "ChatGPT"
+        case .googleAI: return "Gemini"
+        case .veniceWeb: return "Venice"
         case .api: return "Claude API"
         case .claudeCode: return "Claude · подписка"
         default: return provider?.shortName ?? rawValue
@@ -28,13 +37,14 @@ enum Backend: String, CaseIterable, Identifiable {
 }
 
 enum SpeechLanguage: String, CaseIterable, Identifiable {
-    case auto, ru, uk
+    case auto, ru, uk, en
     var id: String { rawValue }
     var title: String {
         switch self {
         case .ru: return "Русский"
         case .uk: return "Українська"
-        case .auto: return "Русский и украинский (авто)"
+        case .en: return "English"
+        case .auto: return "Авто · RU / UA / EN"
         }
     }
     /// Whisper language code; nil = detect
@@ -42,6 +52,7 @@ enum SpeechLanguage: String, CaseIterable, Identifiable {
         switch self {
         case .ru: return "ru"
         case .uk: return "uk"
+        case .en: return "en"
         case .auto: return nil
         }
     }
@@ -117,9 +128,24 @@ final class AppSettings: ObservableObject {
     @Published var providerKey: String {
         didSet {
             guard !loadingProviderKey, let p = backend.provider else { return }
+            if oldValue != providerKey { loginModels[backend.rawValue] = [] }
             Keychain.save(providerKey.trimmingCharacters(in: .whitespacesAndNewlines), account: Self.keyAccount(p))
         }
     }
+    @Published var loginModels: [String:[AvailableModel]] = [:]
+    var choices: [AvailableModel] { loginModels[backend.rawValue] ?? [] }
+    var choice: AvailableModel? {
+        choices.first { providerModel.isEmpty ? $0.primary : $0.id == providerModel }
+    }
+    var modelTitle: String {
+        if backend.isLogin { return choice?.title ?? (providerModel.isEmpty ? "по умолчанию" : providerModel) }
+        if backend == .api || backend == .claudeCode {
+            return Catalog.claudeModels.first { $0.id == model }?.title.components(separatedBy:" —").first ?? model
+        }
+        return activeModel
+    }
+    var effortTitle: String { Catalog.efforts.first { $0.id == effort }?.title ?? "Быстро" }
+    var effectiveEffort: String { choice?.effective(effort) ?? effort }
     @Published var providerModels: [String: String] { didSet { d.set(providerModels, forKey: "providerModels") } }
     @Published var providerURLs: [String: String] { didSet { d.set(providerURLs, forKey: "providerURLs") } }
 
@@ -132,10 +158,20 @@ final class AppSettings: ObservableObject {
             let v = providerURLs[backend.rawValue] ?? ""
             return v.isEmpty ? (backend.provider?.baseURL ?? "") : v
         }
-        set { providerURLs[backend.rawValue] = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+        set {
+            providerURLs[backend.rawValue] = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            loginModels[backend.rawValue] = []
+        }
     }
     /// The model for the current connection: a Claude model or the provider's model id.
-    var activeModel: String { backend.provider != nil ? providerModel : model }
+    var activeModel: String {
+        if backend.isLogin { return providerModel }
+        if backend == .veniceWeb { return "Веб-чат" }
+        return backend.provider != nil ? providerModel : model
+    }
+    @Published var depth = AnswerDepth(rawValue: UserDefaults.standard.string(forKey: "depth") ?? "") ?? .adaptive {
+        didSet { d.set(depth.rawValue, forKey: "depth") }
+    }
     @Published var apiKey: String { didSet { Keychain.save(apiKey, account: "anthropic-api-key") } }
     @Published var model: String { didSet { d.set(model, forKey: "model") } }
     @Published var effort: String { didSet { d.set(effort, forKey: "effort") } }
@@ -171,7 +207,7 @@ final class AppSettings: ObservableObject {
     @Published var showInDock: Bool { didSet { d.set(showInDock, forKey: "showInDock") } }
 
     private init() {
-        let savedBackend = Backend(rawValue: d.string(forKey: "backend") ?? "") ?? .api
+        let savedBackend = Backend(rawValue: d.string(forKey: "backend") ?? "") ?? .chatGPT
         backend = savedBackend
         providerKey = savedBackend.provider.flatMap { Keychain.load(account: Self.keyAccount($0)) } ?? ""
         providerModels = d.dictionary(forKey: "providerModels") as? [String: String] ?? [:]
@@ -184,8 +220,8 @@ final class AppSettings: ObservableObject {
 
         speechLanguage = SpeechLanguage(rawValue: d.string(forKey: "speechLanguage") ?? "") ?? .auto
         whisperModel = d.string(forKey: "whisperModel") ?? "large-v3-v20240930_turbo"
-        vocabulary = d.string(forKey: "vocabulary") ?? "Собеседование. Kubernetes, Docker, PostgreSQL, Kafka, Redis, React, TypeScript, Python, Java, Go, Swift, REST, gRPC, CI/CD, microservices, SOLID, Big O."
-        silenceMs = d.object(forKey: "silenceMs") as? Double ?? 700
+        vocabulary = d.string(forKey: "vocabulary") ?? "Python, C++, TCP/IP, DNS, HTTPS, SQL, Linux, Git, Docker, RSA, AES, SHA-256, TLS, API."
+        silenceMs = d.object(forKey: "silenceMs") as? Double ?? 550
         captureMic = d.object(forKey: "captureMic") as? Bool ?? true
         micDeviceUID = d.string(forKey: "micDeviceUID") ?? ""
         autoAnswer = d.object(forKey: "autoAnswer") as? Bool ?? true

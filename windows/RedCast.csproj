@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- Windows 10 SDK projection: Windows.Media.Ocr for the screen text. Still runs on Windows 10 1809+. -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
@@ -17,7 +19,7 @@
     <AssemblyName>RedCast</AssemblyName>
     <RootNamespace>RedCast</RootNamespace>
     <Product>RedCast</Product>
-    <Version>2.7.1</Version>
+    <Version>2.8.2</Version>
     <ApplicationIcon>Assets\redcast.ico</ApplicationIcon>
     <Company>RedCast</Company>
     <Description>RedCast — ИИ-суфлёр для собеседований</Description>
@@ -31,6 +33,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="WpfMath" Version="2.1.0" />
     <PackageReference Include="Whisper.net" Version="1.9.1" />
     <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
     <PackageReference Include="Whisper.net.Runtime.Vulkan" Version="1.9.1" />

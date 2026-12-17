@@ -240,29 +240,6 @@ enum Updater {
 
     static var isRunningAppLocallySigned: Bool { isLocallySigned(Bundle.main.bundleURL) }
 
-    /// macOS keeps the old permission entry after the app's signature changed and silently denies.
-    /// Reset RedCast's «Screen & System Audio Recording» entry, make the signature permanent and relaunch,
-    /// so the user grants access once more — for good.
-    @MainActor
-    static func resetScreenPermissionAndRelaunch() {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.redcast.app"
-        _ = try? run("/usr/bin/tccutil", ["reset", "ScreenCapture", bundleID])
-        if !isRunningAppLocallySigned {
-            UserDefaults.standard.removeObject(forKey: "stableSignatureAttempt")
-            if adoptStableSignatureIfNeeded() { return }   // relaunches with the permanent signature
-        }
-        relaunch()
-    }
-
-    @MainActor
-    static func relaunch() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = ["-c", "sleep 1; open \"$0\"", Bundle.main.bundleURL.path]
-        try? p.run()
-        NSApp.terminate(nil)
-    }
-
     @MainActor
     static func installAndRelaunch(_ newApp: URL) throws {
         signRecordingError(newApp)   // without it the app still works, but permissions would need re-granting
@@ -323,9 +300,12 @@ enum Updater {
             output.data = pipe.fileHandleForReading.readDataToEndOfFile()
             reader.leave()
         }
-        try p.run()
         let finished = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in finished.signal() }
+        do { try p.run() } catch {
+            try? pipe.fileHandleForWriting.close()
+            throw error
+        }
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             p.terminate()
             throw UpdateError.command("\(URL(fileURLWithPath: tool).lastPathComponent): не ответил за \(Int(timeout)) с")

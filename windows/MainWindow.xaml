@@ -6,7 +6,7 @@
         Title="RedCast"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ResizeMode="CanResize"
-        Width="480" Height="680" MinWidth="380" MinHeight="48"
+        Width="540" Height="740" MinWidth="380" MinHeight="48"
         FontFamily="{StaticResource UiFont}" FontSize="13" Foreground="{StaticResource Fg}"
         TextOptions.TextFormattingMode="Display"
         Opacity="{Binding Settings.Opacity}">
@@ -37,6 +37,8 @@
                     <Button x:Name="CompactAnswer" Style="{StaticResource IconBtn}" Content="&#xE945;" ToolTip="Ответить сейчас" Click="Answer_Click"/>
                     <Button x:Name="CompactRecI" Style="{StaticResource IconBtn}" Click="RecI_Click" ToolTip="Интервьюер: запись → ответ"/>
                     <Button x:Name="CompactRecMe" Style="{StaticResource IconBtn}" Click="RecMe_Click" ToolTip="Я: запись → подсказка"/>
+                    <Button x:Name="CompactScreen" Style="{StaticResource IconBtn}" Content="&#xE7F4;" Foreground="{StaticResource Warning}"
+                            ToolTip="Остановить захват экрана" Click="StopScreen_Click" Visibility="Collapsed"/>
                     <Button Style="{StaticResource IconBtn}" Content="&#xE722;" ToolTip="Задача со скриншота" Click="Screenshot_Click"/>
                 </StackPanel>
                 <TextBlock x:Name="CompactText" Grid.Column="2" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
@@ -64,13 +66,20 @@
                         </Ellipse>
                         <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{StaticResource Idle}"/>
                     </Grid>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" IsHitTestVisible="False">
-                        <StackPanel Orientation="Horizontal">
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" IsHitTestVisible="False">
                             <TextBlock x:Name="PhaseText" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="PhaseTimer" FontWeight="Medium" FontSize="12" Foreground="{StaticResource Accent}" Margin="6,0,0,0"
                                        Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
                         </StackPanel>
-                        <TextBlock x:Name="SubtitleText" FontSize="11" Foreground="{StaticResource Fg3}" TextTrimming="CharacterEllipsis"/>
+                        <!-- The model and depth for the next answer: same choice as in Settings → ИИ -->
+                        <Button x:Name="ModelMenuButton" Style="{StaticResource GhostBtn}" HorizontalAlignment="Left" Height="18" MinHeight="18"
+                                Padding="0" Margin="0,1,0,0" Click="ModelMenu_Click" ToolTip="Выбрать модель и глубину для следующего ответа">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="SubtitleText" FontSize="11.5" FontWeight="Medium" Foreground="{StaticResource Fg2}" TextTrimming="CharacterEllipsis" MaxWidth="300"/>
+                                <TextBlock Text="&#xE70D;" Style="{StaticResource Icon}" FontSize="8" Foreground="{StaticResource Fg3}" Margin="5,1,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                     <!-- Console meters: the call and the microphone -->
                     <Border x:Name="Meters" Grid.Column="2" CornerRadius="12" Background="{StaticResource BgDeep}" Padding="8,0" Height="24"
@@ -83,6 +92,8 @@
                         </StackPanel>
                     </Border>
                     <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <Button x:Name="HeaderScreen" Style="{StaticResource IconBtn}" Content="&#xE7F4;" Foreground="{StaticResource Warning}"
+                                Click="StopScreen_Click" Visibility="Collapsed"/>
                         <Button x:Name="SettingsButton" Style="{StaticResource IconBtn}" Content="&#xE713;" ToolTip="Настройки" Click="TabSettings_Click"/>
                         <Button Style="{StaticResource IconBtn}" Content="&#xE921;" FontSize="12" ToolTip="Свернуть в полоску (двойной клик по шапке)" Click="Compact_Click"/>
                         <Button Style="{StaticResource IconBtn}" Content="&#xE8BB;" FontSize="11" ToolTip="Скрыть окно (вернуть — значок в трее)" Click="Hide_Click"/>
@@ -131,12 +142,21 @@
                         <StackPanel Margin="0,0,6,6">
                             <!-- Readiness checklist (empty state) -->
                             <StackPanel x:Name="ReadinessPanel">
+                                <StackPanel Margin="6,4,6,14">
+                                    <TextBlock Text="Что разобрать?" FontSize="23" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Введите вопрос или выберите «Экран» и укажите задание." Foreground="{StaticResource Fg2}" FontSize="13"
+                                               TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,9,0,0">
+                                        <TextBlock Text="&#xE722;" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource Accent}" Margin="0,0,6,0"/>
+                                        <TextBlock Text="Например, «Разбери строку 12»" Foreground="{StaticResource Fg2}" FontSize="12"/>
+                                    </StackPanel>
+                                </StackPanel>
                                 <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12">
                                     <StackPanel>
                                         <DockPanel Margin="12,9">
                                             <TextBlock x:Name="SpeechIcon" DockPanel.Dock="Left" Style="{StaticResource Icon}" FontSize="15" Width="20" Margin="0,0,10,0"/>
                                             <Button x:Name="SpeechAction" DockPanel.Dock="Right" Style="{StaticResource Btn}" Height="24" MinHeight="24" Padding="9,0"
-                                                    FontSize="11.5" Content="Перезагрузить" Click="ReloadModel_Click" VerticalAlignment="Center"/>
+                                                    FontSize="11.5" Content="Скачать заново" Click="ReloadModel_Click" VerticalAlignment="Center"/>
                                             <StackPanel>
                                                 <TextBlock Text="Распознавание речи" FontWeight="Medium"/>
                                                 <TextBlock x:Name="SpeechDetail" FontSize="11.5" Foreground="{StaticResource Fg3}" TextTrimming="CharacterEllipsis"/>
@@ -164,10 +184,17 @@
                                         </DockPanel>
                                     </StackPanel>
                                 </Border>
-                                <TextBlock x:Name="HowToTitle" FontWeight="SemiBold" Margin="4,16,0,10"/>
-                                <StackPanel x:Name="HowToPanel" Margin="4,0,0,0"/>
-                                <TextBlock Margin="4,6,0,12" FontSize="11.5" Foreground="{StaticResource Fg3}" TextWrapping="Wrap"
-                                           Text="Окно не видно собеседнику при демонстрации экрана. Перетаскивайте его за шапку, размер — за края."/>
+                                <Expander Margin="4,14,0,0" Foreground="{StaticResource Fg2}">
+                                    <Expander.Header>
+                                        <TextBlock Text="Горячие клавиши" FontSize="12" FontWeight="Medium" Foreground="{StaticResource Fg2}"/>
+                                    </Expander.Header>
+                                    <StackPanel Margin="0,8,0,0">
+                                        <TextBlock x:Name="HowToTitle" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                        <StackPanel x:Name="HowToPanel"/>
+                                        <TextBlock Margin="0,6,0,12" FontSize="11.5" Foreground="{StaticResource Fg3}" TextWrapping="Wrap"
+                                                   Text="Перетаскивайте окно за шапку. Размер можно менять за края."/>
+                                    </StackPanel>
+                                </Expander>
                             </StackPanel>
                             <ItemsControl ItemsSource="{Binding Answers}">
                                 <ItemsControl.ItemTemplate>
@@ -183,15 +210,36 @@
                                                                MouseLeftButtonUp="AnswerHeader_Click" ToolTip="Свернуть или развернуть ответ">
                                                         <TextBlock DockPanel.Dock="Left" Text="{Binding Chevron}" Style="{StaticResource Icon}" FontSize="9"
                                                                    Foreground="{StaticResource Fg3}" Margin="0,4,8,0" VerticalAlignment="Top"/>
-                                                        <TextBlock Text="{Binding Question}" TextWrapping="Wrap" FontSize="12.5" LineHeight="19"
-                                                                   Foreground="{StaticResource Fg2}" MaxHeight="76" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding Question}" TextWrapping="Wrap" FontSize="14" FontWeight="Medium" LineHeight="20"
+                                                                   Foreground="{StaticResource Fg2}" MaxHeight="80" TextTrimming="CharacterEllipsis"/>
                                                     </DockPanel>
                                                     <ProgressBar IsIndeterminate="True" Height="2" Margin="17,10,0,4"
                                                                  Visibility="{Binding ShowSpinner, Converter={StaticResource BoolToVis}}"/>
                                                     <TextBlock Text="{Binding Preview}" FontWeight="Medium" FontSize="13" TextTrimming="CharacterEllipsis" Margin="17,3,0,0"
                                                                Visibility="{Binding IsExpanded, Converter={StaticResource InvBoolToVis}}"/>
                                                     <StackPanel Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVis}}">
-                                                        <ContentControl ui:Markdown.Text="{Binding Text}" Foreground="{StaticResource Fg}" Margin="0,8,0,0"/>
+                                                        <TextBlock Text="{Binding Source}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Fg3}"
+                                                                   TextTrimming="CharacterEllipsis" Margin="17,6,0,0" ToolTip="{Binding Source}"
+                                                                   Visibility="{Binding HasSource, Converter={StaticResource BoolToVis}}"/>
+                                                        <!-- Venice web chat: copy the request, paste the answer -->
+                                                        <StackPanel Margin="0,10,0,0" Visibility="{Binding HasWebPrompt, Converter={StaticResource BoolToVis}}">
+                                                            <TextBlock Text="Вставьте запрос в веб-чат Venice (Ctrl+V). Скопируйте ответ и вернитесь сюда." TextWrapping="Wrap" FontSize="13"/>
+                                                            <Expander Margin="0,6,0,0" Foreground="{StaticResource Fg2}">
+                                                                <Expander.Header>
+                                                                    <TextBlock Text="Проверить текст перед копированием" FontSize="12" Foreground="{StaticResource Fg2}"/>
+                                                                </Expander.Header>
+                                                                <TextBox Text="{Binding WebPrompt, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" FontSize="12"
+                                                                         MaxHeight="200" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"/>
+                                                            </Expander>
+                                                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                                                <Button Style="{StaticResource PrimaryBtn}" Content="Копировать и открыть" Height="28" MinHeight="28" Padding="10,0"
+                                                                        FontSize="12" Click="VeniceCopy_Click" Margin="0,0,6,0"/>
+                                                                <Button Style="{StaticResource Btn}" Content="Вставить ответ" Height="28" MinHeight="28" Padding="10,0"
+                                                                        FontSize="12" Click="VenicePaste_Click"/>
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                        <ContentControl ui:Markdown.Text="{Binding Text}" Foreground="{StaticResource Fg}" Margin="0,8,0,0"
+                                                                        Visibility="{Binding ShowText, Converter={StaticResource BoolToVis}}"/>
                                                         <TextBlock Text="{Binding Error}" Foreground="{StaticResource Negative}" TextWrapping="Wrap" FontSize="12.5" Margin="0,8,0,0"
                                                                    Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}"/>
                                                         <DockPanel Margin="0,8,0,0" Visibility="{Binding HasLatency, Converter={StaticResource BoolToVis}}">
@@ -199,7 +247,7 @@
                                                                     Height="22" MinHeight="22" Padding="6,0" Click="CopyAnswer_Click"
                                                                     Visibility="{Binding CanCopy, Converter={StaticResource BoolToVis}}"/>
                                                             <TextBlock Text="{Binding Latency}" FontSize="11" Foreground="{StaticResource Fg3}" VerticalAlignment="Center"
-                                                                       Typography.NumeralAlignment="Tabular" ToolTip="Распознавание после конца вопроса · первые слова ответа"/>
+                                                                       Typography.NumeralAlignment="Tabular" ToolTip="Распознавание после конца вопроса · до первых слов, включая подготовку снимка"/>
                                                         </DockPanel>
                                                     </StackPanel>
                                                 </StackPanel>
@@ -255,7 +303,7 @@
 
                     <!-- Control dock: empty space moves the window -->
                     <Border Grid.Row="3" Background="{StaticResource BgDeep}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
-                            CornerRadius="0,0,14,14" Padding="10" MouseLeftButtonDown="Drag">
+                            CornerRadius="0,0,14,14" Padding="12">
                         <StackPanel>
                             <!-- Auto -->
                             <Grid x:Name="AutoButtons">
@@ -264,8 +312,8 @@
                                     <ColumnDefinition Width="8"/>
                                     <ColumnDefinition/>
                                 </Grid.ColumnDefinitions>
-                                <Button x:Name="StartButton" Style="{StaticResource PrimaryBtn}" FontSize="13.5" Height="44" Click="Start_Click"/>
-                                <Button Grid.Column="2" Style="{StaticResource Btn}" Height="44" Click="Answer_Click" ToolTip="Не ждать паузы">
+                                <Button x:Name="StartButton" Style="{StaticResource PrimaryBtn}" FontSize="13.5" Height="34" Click="Start_Click"/>
+                                <Button Grid.Column="2" Style="{StaticResource Btn}" Height="34" Click="Answer_Click" ToolTip="Не ждать паузы">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="&#xE945;" Style="{StaticResource Icon}" FontSize="14" Foreground="{StaticResource Warning}" Margin="0,0,8,0"/>
                                         <TextBlock Text="Ответить сейчас" FontSize="13.5" VerticalAlignment="Center"/>
@@ -284,6 +332,24 @@
                                 <Button x:Name="RecMeButton" Grid.Column="2" Style="{StaticResource Btn}" Height="58" Padding="12,0" HorizontalContentAlignment="Stretch"
                                         Click="RecMe_Click" ToolTip="Нажмите и говорите (например, повторите вопрос), нажмите ещё раз — получите подсказку"/>
                             </Grid>
+                            <!-- Answer length and the screen for chat questions -->
+                            <DockPanel Margin="0,8,0,0">
+                                <Border DockPanel.Dock="Left" Style="{StaticResource Segmented}" VerticalAlignment="Center"
+                                        ToolTip="Длина следующего ответа">
+                                    <StackPanel x:Name="DepthRow" Orientation="Horizontal"/>
+                                </Border>
+                                <Button x:Name="ScreenStop" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" Content="&#xE71A;" FontSize="10"
+                                        Foreground="{StaticResource Warning}" Width="26" Height="26" MinHeight="26" ToolTip="Остановить захват"
+                                        Click="StopScreen_Click" Visibility="Collapsed"/>
+                                <Button x:Name="ScreenMenuButton" DockPanel.Dock="Right" Style="{StaticResource GhostBtn}" Height="26" MinHeight="26" Padding="8,0"
+                                        Click="ScreenMenu_Click" ToolTip="Выберите дисплей, чтобы добавить его к вопросам в чате">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock x:Name="ScreenMenuIcon" Text="&#xE7F4;" Style="{StaticResource Icon}" FontSize="12" Foreground="{StaticResource Fg2}" Margin="0,0,6,0"/>
+                                        <TextBlock x:Name="ScreenMenuText" Text="Экран" FontSize="12" FontWeight="Medium" Foreground="{StaticResource Fg2}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                                <Border/>
+                            </DockPanel>
                             <DockPanel Margin="0,8,0,0">
                                 <Border DockPanel.Dock="Left" Style="{StaticResource Segmented}" VerticalAlignment="Center"
                                         ToolTip="Авто — слушает всё и отвечает сам. По кнопкам — вы отмечаете начало и конец вопроса.">
@@ -294,10 +360,16 @@
                                 </Border>
                                 <Button DockPanel.Dock="Right" Style="{StaticResource IconBtn}" Content="&#xE74D;" FontSize="13" Click="Clear_Click"
                                         ToolTip="Очистить подсказки и расшифровку"/>
-                                <Button DockPanel.Dock="Right" Style="{StaticResource IconBtn}" Content="&#xE722;" Click="Screenshot_Click"
-                                        ToolTip="Решить задачу с экрана"/>
-                                <TextBox x:Name="ManualInput" KeyDown="ManualInput_KeyDown" Background="{StaticResource Surface}" Height="30" MinHeight="30"
-                                         Margin="6,0" Tag="Спросить текстом… (Enter)"/>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource IconBtn}" Content="&#xE722;" Click="Camera_Click"
+                                        ToolTip="Отправить вопрос со снимком или решить задание"/>
+                                <Grid Margin="6,0">
+                                    <TextBox x:Name="ManualInput" PreviewKeyDown="ManualInput_KeyDown" Background="{StaticResource Surface}" MinHeight="34"
+                                             TextWrapping="Wrap" AcceptsReturn="False" MaxHeight="96" VerticalScrollBarVisibility="Auto"
+                                             Padding="0,0,30,0" Tag="Задать вопрос…" ToolTip="Enter — отправить, Shift+Enter — новая строка" TextChanged="ManualInput_TextChanged"/>
+                                    <Button x:Name="StopAnswerButton" Style="{StaticResource IconBtn}" Content="&#xE71A;" FontSize="11" Foreground="{StaticResource Accent}"
+                                            HorizontalAlignment="Right" VerticalAlignment="Center" Width="26" Height="26" MinHeight="26" Margin="0,0,3,0"
+                                            ToolTip="Остановить ответ" Click="StopAnswer_Click" Visibility="Collapsed"/>
+                                </Grid>
                             </DockPanel>
                         </StackPanel>
                     </Border>
@@ -345,6 +417,32 @@
                                             <TextBox Text="{Binding Settings.ClaudePath, UpdateSourceTrigger=PropertyChanged}" Height="30" FontFamily="{StaticResource MonoFont}"/>
                                             <TextBlock Style="{StaticResource Hint}" Text="Один раз в PowerShell: claude → /login. Расходует лимит подписки Pro/Max. RedCast держит Claude Code заранее запущенным, чтобы ответ начинался сразу."/>
                                         </StackPanel>
+                                        <!-- ChatGPT via Codex / Gemini via Antigravity: the CLI holds the login -->
+                                        <StackPanel x:Name="AccountPanel">
+                                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                                <Button x:Name="AccountLogin" Style="{StaticResource PrimaryBtn}" Height="30" MinHeight="30" Padding="10,0"
+                                                        Click="AccountLogin_Click" Margin="0,0,6,0"/>
+                                                <Button x:Name="AccountCheck" Style="{StaticResource Btn}" Height="30" MinHeight="30" Padding="10,0"
+                                                        Content="Проверить вход" Click="AccountCheck_Click"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="AccountStatus" Style="{StaticResource Hint}" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="AccountHint" Style="{StaticResource Hint}"/>
+                                        </StackPanel>
+                                        <StackPanel x:Name="VeniceWebPanel">
+                                            <Button Style="{StaticResource Btn}" HorizontalAlignment="Left" Height="30" MinHeight="30" Padding="10,0" Margin="0,12,0,0"
+                                                    Content="Открыть Venice и войти" Click="VeniceOpen_Click"/>
+                                            <TextBlock Style="{StaticResource Hint}" Text="Веб-чат по подписке. Скопируйте подготовленный запрос в Venice, затем вставьте ответ в карточку. Передаётся текст, включая OCR. Для автоматического режима есть отдельный Venice API."/>
+                                        </StackPanel>
+                                        <!-- The model list: login backends and API providers -->
+                                        <StackPanel x:Name="ChoicesPanel">
+                                            <TextBlock Style="{StaticResource Label}" Text="Модель"/>
+                                            <DockPanel>
+                                                <Button x:Name="ChoicesRefresh" DockPanel.Dock="Right" Style="{StaticResource Btn}" Margin="8,0,0,0" Height="30" MinHeight="30"
+                                                        Content="Обновить" Click="ChoicesRefresh_Click"/>
+                                                <ComboBox x:Name="ChoicesCombo" DisplayMemberPath="Title" SelectedValuePath="Id" SelectionChanged="Choices_Changed"/>
+                                            </DockPanel>
+                                            <TextBlock x:Name="ChoicesMessage" Style="{StaticResource Hint}" Foreground="{StaticResource Warning}" Visibility="Collapsed"/>
+                                        </StackPanel>
                                         <!-- ChatGPT, Grok, Gemini, OpenRouter, DeepSeek, Mistral, Groq, Ollama, LM Studio -->
                                         <StackPanel x:Name="ProviderPanel">
                                             <StackPanel x:Name="ProviderKeyPanel">
@@ -356,7 +454,7 @@
                                                 <TextBlock Style="{StaticResource Label}" Text="Адрес сервера"/>
                                                 <TextBox Text="{Binding Settings.ProviderUrl, UpdateSourceTrigger=LostFocus}" FontFamily="{StaticResource MonoFont}" Height="30"/>
                                             </StackPanel>
-                                            <TextBlock Style="{StaticResource Label}" Text="Модель"/>
+                                            <TextBlock Style="{StaticResource Label}" Text="ID модели (если её нет в списке)"/>
                                             <DockPanel>
                                                 <Button x:Name="ProviderModelsButton" DockPanel.Dock="Right" Style="{StaticResource Btn}" Margin="8,0,0,0" Height="30" MinHeight="30"
                                                         Click="ProviderModels_Click" ToolTip="Загрузить модели, доступные по этому ключу">
@@ -368,7 +466,7 @@
                                                 <TextBox Text="{Binding Settings.ProviderModel, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource MonoFont}" Height="30"
                                                          Tag="ID модели"/>
                                             </DockPanel>
-                                            <TextBlock Style="{StaticResource Hint}" Text="Для задач со скриншота нужна модель, которая понимает изображения. Для скорости берите «быстрые» версии (flash, mini, turbo)."/>
+                                            <TextBlock Style="{StaticResource Hint}" Text="Обновите список после смены ключа или адреса. Для задач с экрана нужна поддержка изображений."/>
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
@@ -384,7 +482,7 @@
                                         <Border Style="{StaticResource Segmented}" HorizontalAlignment="Left">
                                             <StackPanel x:Name="EffortRow" Orientation="Horizontal"/>
                                         </Border>
-                                        <TextBlock Style="{StaticResource Hint}" Text="«Быстро» — ответ начинается сразу. Глубже — точнее на сложных задачах, но дольше."/>
+                                        <TextBlock x:Name="EffortNote" Style="{StaticResource Hint}"/>
                                     </StackPanel>
                                 </Border>
                                 <Button Style="{StaticResource Btn}" HorizontalAlignment="Left" Click="TestConnection_Click">
@@ -400,9 +498,13 @@
                                 <TextBlock Style="{StaticResource Caption}" Text="РАСПОЗНАВАНИЕ"/>
                                 <Border Style="{StaticResource Card}">
                                     <StackPanel>
-                                        <TextBlock Style="{StaticResource Label}" Margin="0,0,0,8" Text="Язык собеседования"/>
+                                        <TextBlock Style="{StaticResource Label}" Margin="0,0,0,8" Text="Язык речи"/>
                                         <ComboBox ItemsSource="{x:Static core:Catalog.SpeechLanguages}" SelectedValuePath="Id" DisplayMemberPath="Title" SelectedValue="{Binding Settings.SpeechLanguage}"/>
-                                        <TextBlock Style="{StaticResource Hint}" Text="«Русский и украинский» сам узнаёт язык каждой фразы и не путает их — рекомендуется."/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                            <Button Style="{StaticResource Btn}" Content="Быстрый отклик" Height="28" MinHeight="28" FontSize="12" Margin="0,0,6,0" Click="SpeechFast_Click"/>
+                                            <Button Style="{StaticResource Btn}" Content="Больше точности" Height="28" MinHeight="28" FontSize="12" Click="SpeechPrecise_Click"/>
+                                        </StackPanel>
+                                        <TextBlock Style="{StaticResource Hint}" Text="Для одного языка выберите его вручную. Быстрый режим ждёт 450 мс, точный даёт паузу 750 мс и учитывает словарь при распознавании."/>
                                         <TextBlock Style="{StaticResource Label}" Text="Модель Whisper"/>
                                         <ComboBox ItemsSource="{x:Static core:Catalog.WhisperModels}" SelectedValuePath="Id" DisplayMemberPath="Title" SelectedValue="{Binding Settings.WhisperModel}"/>
                                         <CheckBox Content="Использовать видеокарту (быстрее в 3–10 раз)" IsChecked="{Binding Settings.UseGpu}"/>
@@ -463,10 +565,13 @@
                                 <TextBlock Style="{StaticResource Caption}" Text="ФОРМАТ ОТВЕТА"/>
                                 <Border Style="{StaticResource Card}">
                                     <StackPanel>
+                                        <Border Style="{StaticResource Segmented}" HorizontalAlignment="Left" Margin="0,0,0,10">
+                                            <StackPanel x:Name="DepthRow2" Orientation="Horizontal"/>
+                                        </Border>
                                         <WrapPanel x:Name="FormatPresets" Margin="0,0,0,8"/>
                                         <TextBox Text="{Binding Settings.AnswerFormat, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
                                                  TextWrapping="Wrap" Height="84" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
-                                                 Tag="Пусто — стандартный формат: тезис, 2–5 пунктов, код"/>
+                                                 Tag="Структура по задаче. Например, «сначала ответ, затем расчёт»"/>
                                         <TextBlock Style="{StaticResource Hint}" Text="Опишите своими словами, как отвечать: длина, стиль, списки или сплошной текст, нужен ли код. Применяется ко всем ответам, включая задачи и скриншоты."/>
                                         <Border Height="1" Background="{StaticResource Line}" Margin="0,12,0,0"/>
                                         <TextBlock Style="{StaticResource Label}" Text="Язык подсказок"/>
@@ -491,7 +596,7 @@
                                         <TextBlock Style="{StaticResource Label}" Text="Дополнительно о себе"/>
                                         <TextBox Text="{Binding Settings.ExtraInstructions, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap"
                                                  Height="54" VerticalContentAlignment="Top" Tag="Грейд, что подчеркнуть, о чём не говорить…"/>
-                                        <TextBlock Style="{StaticResource Hint}" Text="Ответы опираются на ваш реальный опыт. Резюме и вакансия кэшируются у модели и не замедляют ответы."/>
+                                        <TextBlock Style="{StaticResource Hint}" Text="Ответы опираются на ваш реальный опыт. Резюме и вакансия добавляются к вопросам из разговора."/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

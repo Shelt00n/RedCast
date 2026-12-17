@@ -5,25 +5,25 @@
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <!-- ===== Tokens: «broadcast console» — smoked graphite + one on-air tally red. Same values as macos/Theme.swift ===== -->
-        <SolidColorBrush x:Key="Glass" Color="#F2121214"/>
-        <SolidColorBrush x:Key="Bg" Color="#F2121214"/>
-        <SolidColorBrush x:Key="BgDeep" Color="#FF0D0D0F"/>
-        <SolidColorBrush x:Key="Surface" Color="#FF1C1C20"/>
-        <SolidColorBrush x:Key="SurfaceDim" Color="#B31C1C20"/>
-        <SolidColorBrush x:Key="Raised" Color="#FF26262B"/>
+        <SolidColorBrush x:Key="Glass" Color="#F210131A"/>
+        <SolidColorBrush x:Key="Bg" Color="#F210131A"/>
+        <SolidColorBrush x:Key="BgDeep" Color="#FF0C1018"/>
+        <SolidColorBrush x:Key="Surface" Color="#FF1C202B"/>
+        <SolidColorBrush x:Key="SurfaceDim" Color="#B31C202B"/>
+        <SolidColorBrush x:Key="Raised" Color="#FF2B3140"/>
         <SolidColorBrush x:Key="Hover" Color="#FF303036"/>
         <SolidColorBrush x:Key="Popup" Color="#FF1F1F23"/>
         <SolidColorBrush x:Key="Line" Color="#12FFFFFF"/>
         <SolidColorBrush x:Key="LineStrong" Color="#21FFFFFF"/>
         <SolidColorBrush x:Key="Fg" Color="#FFF2F2F4"/>
-        <SolidColorBrush x:Key="Fg2" Color="#FFA9A9B2"/>
-        <SolidColorBrush x:Key="Fg3" Color="#FF76767F"/>
+        <SolidColorBrush x:Key="Fg2" Color="#FFBBC2D2"/>
+        <SolidColorBrush x:Key="Fg3" Color="#FF9A9FAB"/>
         <SolidColorBrush x:Key="Idle" Color="#FF55555C"/>
-        <SolidColorBrush x:Key="OnFg" Color="#FF121214"/>
-        <SolidColorBrush x:Key="Accent" Color="#FFEE2B36"/>
-        <SolidColorBrush x:Key="AccentSoft" Color="#29EE2B36"/>
-        <SolidColorBrush x:Key="AccentHover" Color="#3DEE2B36"/>
-        <SolidColorBrush x:Key="AccentLine" Color="#8CEE2B36"/>
+        <SolidColorBrush x:Key="OnFg" Color="#FF10131A"/>
+        <SolidColorBrush x:Key="Accent" Color="#FFFF5563"/>
+        <SolidColorBrush x:Key="AccentSoft" Color="#29FF5563"/>
+        <SolidColorBrush x:Key="AccentHover" Color="#3DFF5563"/>
+        <SolidColorBrush x:Key="AccentLine" Color="#8CFF5563"/>
         <SolidColorBrush x:Key="Positive" Color="#FF3DD68C"/>
         <SolidColorBrush x:Key="Warning" Color="#FFF5B54A"/>
         <SolidColorBrush x:Key="WarningLine" Color="#59F5B54A"/>

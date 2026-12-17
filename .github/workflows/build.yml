@@ -48,15 +48,23 @@ jobs:
         timeout-minutes: 8
         run: macos/build/RedCast.app/Contents/MacOS/RedCast --self-test
 
+      # zip: what the in-app updater downloads. dmg: for a manual install (drag to Applications).
       - name: Package
         run: |
           cd macos/build
           ditto -c -k --sequesterRsrc --keepParent RedCast.app "$GITHUB_WORKSPACE/RedCast-macOS.zip"
+          mkdir -p dmg
+          ditto RedCast.app dmg/RedCast.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname RedCast -srcfolder dmg -ov -format UDZO "$GITHUB_WORKSPACE/RedCast-macOS.dmg"
+          hdiutil imageinfo "$GITHUB_WORKSPACE/RedCast-macOS.dmg" > /dev/null
 
       - uses: actions/upload-artifact@v7
         with:
           name: RedCast-macOS
-          path: RedCast-macOS.zip
+          path: |
+            RedCast-macOS.zip
+            RedCast-macOS.dmg
 
   windows:
     name: Windows app
@@ -110,4 +118,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: RedCast ${{ inputs.version || github.ref_name }}
           body_path: .github/release-notes.md
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            dist/*.dmg

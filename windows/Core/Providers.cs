@@ -29,6 +29,8 @@ public static class Providers
 {
     public static readonly Provider[] All =
     {
+        new("venice", "Venice AI — API (расходует кредиты)", "https://api.venice.ai/api/v1",
+            "venice.ai → Settings → API. Для снимков выберите модель с поддержкой изображений."),
         new("openai", "ChatGPT — OpenAI API (ключ)", "https://api.openai.com/v1",
             "Ключ: platform.openai.com → API keys. Оплата по факту, отдельно от подписки ChatGPT Plus.",
             MaxCompletionTokens: true, Reasoning: true),

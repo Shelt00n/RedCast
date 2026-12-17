@@ -9,8 +9,8 @@
     <key>CFBundleDisplayName</key><string>RedCast</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>2.7.1</string>
-    <key>CFBundleVersion</key><string>17</string>
+    <key>CFBundleShortVersionString</key><string>2.8.2</string>
+    <key>CFBundleVersion</key><string>20</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -20,6 +20,6 @@
         <key>NSAllowsLocalNetworking</key><true/>
     </dict>
     <key>NSMicrophoneUsageDescription</key><string>RedCast распознаёт вашу речь, чтобы понимать контекст разговора.</string>
-    <key>NSScreenCaptureUsageDescription</key><string>RedCast слушает звук созвона (Zoom, Meet, Teams) и делает скриншоты задач по горячей клавише.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>RedCast слушает звук созвона (Zoom, Meet, Teams) и по вашему выбору делает снимок или следит за выбранным экраном для вопросов в чате.</string>
 </dict>
 </plist>

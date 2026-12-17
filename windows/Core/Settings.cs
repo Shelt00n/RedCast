@@ -37,6 +37,9 @@ public static class Catalog
 {
     public static readonly Option[] Backends = new[]
     {
+        new Option("chatgpt", "ChatGPT · вход через Codex"),
+        new Option("googleai", "Gemini · вход через Google Antigravity"),
+        new Option("veniceweb", "Venice · веб-чат без ключа (вручную)"),
         new Option("api", "Claude — Anthropic API, ключ (самый быстрый)"),
         new Option("claudecode", "Claude — подписка Pro/Max через Claude Code"),
     }.Concat(Providers.All.Select(p => new Option(p.Id, p.Title))).ToArray();
@@ -57,9 +60,28 @@ public static class Catalog
 
     public static readonly Option[] SpeechLanguages =
     {
-        new("auto", "Русский и украинский (авто)"),
+        new("auto", "Авто · RU / UA / EN"),
         new("ru", "Русский"),
         new("uk", "Українська"),
+        new("en", "English"),
+    };
+
+    /// <summary>Length of the next answer (chosen above the chat).</summary>
+    public static readonly Option[] Depths =
+    {
+        new("brief", "Кратко"),
+        new("adaptive", "Авто"),
+        new("detailed", "Подробно"),
+    };
+
+    public static string BackendShort(string backend) => backend switch
+    {
+        "chatgpt" => "ChatGPT",
+        "googleai" => "Gemini",
+        "veniceweb" => "Venice",
+        "api" => "Claude API",
+        "claudecode" => "Claude · подписка",
+        _ => Providers.Find(backend)?.Title.Split(" — ")[0] ?? backend,
     };
 
     public static readonly Option[] AnswerLanguages =
@@ -95,7 +117,7 @@ public sealed class AppSettings : Observable
     }
 
     // Claude
-    string _backend = "api";
+    string _backend = "chatgpt";
     public string Backend
     {
         get => _backend;
@@ -106,8 +128,55 @@ public sealed class AppSettings : Observable
             OnChanged(nameof(ProviderKey));
             OnChanged(nameof(ProviderModel));
             OnChanged(nameof(ProviderUrl));
+            OnChanged(nameof(IsLogin));
         }
     }
+
+    /// <summary>ChatGPT via Codex or Gemini via Antigravity: the provider's own CLI holds the login.</summary>
+    [JsonIgnore]
+    public bool IsLogin => Backend is "chatgpt" or "googleai";
+
+    /// <summary>Models listed by the CLI or the provider («Обновить»), per backend. Not saved.</summary>
+    [JsonIgnore]
+    public Dictionary<string, List<AvailableModel>> LoginModels { get; } = new();
+
+    [JsonIgnore]
+    public List<AvailableModel> Choices => LoginModels.TryGetValue(Backend, out var v) ? v : new();
+
+    [JsonIgnore]
+    public AvailableModel? Choice => Choices.FirstOrDefault(m => ProviderModel.Length == 0 ? m.Primary : m.Id == ProviderModel);
+
+    public void SetChoices(string backend, List<AvailableModel> rows)
+    {
+        LoginModels[backend] = rows;
+        OnChanged(nameof(Choices));
+    }
+
+    /// <summary>The model name for the header and the answer cards.</summary>
+    [JsonIgnore]
+    public string ModelTitle
+    {
+        get
+        {
+            if (IsLogin) return Choice?.Title ?? (ProviderModel.Length == 0 ? "по умолчанию" : ProviderModel);
+            if (Backend is "api" or "claudecode")
+                return Catalog.Models.FirstOrDefault(o => o.Id == Model)?.Title.Split(" —")[0] ?? Model;
+            return ActiveModel;
+        }
+    }
+
+    [JsonIgnore]
+    public string EffortTitle => Catalog.Efforts.FirstOrDefault(o => o.Id == Effort)?.Title ?? "Быстро";
+
+    /// <summary>The model's own reasoning level for the chosen depth (ChatGPT lists them per model).</summary>
+    [JsonIgnore]
+    public string EffectiveEffort => Choice?.Effective(Effort) ?? Effort;
+
+    string _depth = "adaptive";
+    public string Depth { get => _depth; set => Set(ref _depth, value); }
+
+    [JsonIgnore]
+    public string DepthTitle => Catalog.Depths.FirstOrDefault(o => o.Id == Depth)?.Title ?? "Авто";
 
     // Other providers (OpenAI-compatible): key, model and server address per provider.
     public Dictionary<string, string> ProviderKeys { get; set; } = new();     // DPAPI-protected
@@ -125,6 +194,7 @@ public sealed class AppSettings : Observable
         {
             if (value.Trim() == ProviderKey) return;
             ProviderKeys[Backend] = Protect(value.Trim());
+            LoginModels.Remove(Backend);
             OnChanged();
         }
     }
@@ -149,13 +219,14 @@ public sealed class AppSettings : Observable
         {
             if (value.Trim() == ProviderUrl) return;
             ProviderUrls[Backend] = value.Trim();
+            LoginModels.Remove(Backend);
             OnChanged();
         }
     }
 
     /// <summary>The model for the current connection: a Claude model or the provider's model id.</summary>
     [JsonIgnore]
-    public string ActiveModel => ActiveProvider != null ? ProviderModel : Model;
+    public string ActiveModel => IsLogin ? ProviderModel : Backend == "veniceweb" ? "Веб-чат" : ActiveProvider != null ? ProviderModel : Model;
 
     string _apiKeyProtected = "";
     public string ApiKeyProtected { get => _apiKeyProtected; set => Set(ref _apiKeyProtected, value); }
@@ -196,10 +267,10 @@ public sealed class AppSettings : Observable
     bool _useGpu = true;
     public bool UseGpu { get => _useGpu; set => Set(ref _useGpu, value); }
 
-    string _vocabulary = "Собеседование. Kubernetes, Docker, PostgreSQL, Kafka, Redis, React, TypeScript, Python, Java, Go, C#, .NET, REST, gRPC, CI/CD, microservices, SOLID, Big O.";
+    string _vocabulary = "Python, C++, C#, TCP/IP, DNS, HTTPS, SQL, Linux, Git, Docker, RSA, AES, SHA-256, TLS, API.";
     public string Vocabulary { get => _vocabulary; set => Set(ref _vocabulary, value); }
 
-    double _silenceMs = 700;
+    double _silenceMs = 550;
     public double SilenceMs { get => _silenceMs; set => Set(ref _silenceMs, value); }
 
     bool _captureMic = true;

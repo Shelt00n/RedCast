@@ -261,7 +261,9 @@ public sealed class VoiceDetector
     public bool IsSpeech(float[] frame, bool adapt)
     {
         float rms = Rms(frame);
-        bool speech = rms > Math.Max(_noise * 3f, 0.004f);
+        // A lower release threshold keeps quiet syllables after the onset.
+        float threshold = adapt ? Math.Max(_noise * 2.85f, 0.0032f) : Math.Max(_noise * 2.0f, 0.0022f);
+        bool speech = rms > threshold;
         if (!speech && adapt) _noise = _noise * 0.97f + rms * 0.03f;
         return speech;
     }
@@ -274,12 +276,12 @@ public sealed class VoiceDetector
 public sealed class ChunkTracker
 {
     const int FrameLen = 480;
-    /// <summary>A pause this long (360 ms) inside a phrase is a good cut point.</summary>
-    public int PauseFrames = 12;
-    /// <summary>Only cut once the piece has this much voice (1.8 s): tiny pieces recognise worse.</summary>
-    public int MinVoicedFrames = 60;
+    /// <summary>A pause this long (300 ms) inside a phrase is a good cut point.</summary>
+    public int PauseFrames = 10;
+    /// <summary>Only cut once the piece has this much voice (1.5 s): tiny pieces recognise worse.</summary>
+    public int MinVoicedFrames = 50;
     /// <summary>Never let a piece grow past this, even without a pause.</summary>
-    public int MaxPieceSamples = 16000 * 24;
+    public int MaxPieceSamples = 16000 * 13;
 
     public int PieceStart { get; private set; }
     public int VoicedFrames { get; private set; }
@@ -337,10 +339,10 @@ public sealed class SpeechSegmenter
 
     const int SampleRate = 16000, FrameLen = 480; // 30 ms
     const double FrameMs = 30;
-    const int PreRollFrames = 10, MaxUtterance = 16000 * 90, PartialEvery = 21000, PartialWindow = 16000 * 8;
-    const double MinSpeechMs = 250;
+    const int PreRollFrames = 10, MaxUtterance = 16000 * 90, PartialEvery = 16000, PartialWindow = 16000 * 8;   // live caption every second
+    const double MinSpeechMs = 210;
 
-    readonly VoiceDetector _detector = new();
+    VoiceDetector _detector = new();
     readonly ChunkTracker _tracker = new();
     readonly System.Collections.Generic.List<float> _pending = new();
     readonly System.Collections.Generic.Queue<float[]> _preRoll = new();
@@ -350,6 +352,7 @@ public sealed class SpeechSegmenter
 
     public void Reset()
     {
+        _detector = new VoiceDetector();
         _pending.Clear(); _preRoll.Clear(); _utt.Clear();
         _inSpeech = false; _onset = _silence = _speech = _sincePartial = _pieces = 0;
         _tracker.Reset();
@@ -450,13 +453,13 @@ public sealed class ManualRecorder
 {
     public Action<int, float[]>? OnPartial;
     public Action<int, float[]>? OnPiece;
-    const int FrameLen = 480, Preroll = 24000, PartialEvery = 21000;
-    readonly VoiceDetector _detector = new();
+    const int FrameLen = 480, Preroll = 24000, PartialEvery = 16000;
+    VoiceDetector _detector = new();
     readonly ChunkTracker _tracker = new();
     readonly System.Collections.Generic.List<float> _pending = new();
     readonly System.Collections.Generic.List<float> _pre = new();
     readonly System.Collections.Generic.List<float> _buf = new();
-    bool _rec;
+    bool _rec, _sent;
     int _since, _id;
 
     public void Append(float[] s)
@@ -473,7 +476,7 @@ public sealed class ManualRecorder
 
     void Process(float[] frame)
     {
-        bool isSpeech = _detector.IsSpeech(frame, adapt: true);
+        bool isSpeech = _detector.IsSpeech(frame, adapt: !_rec);
         if (!_rec)
         {
             _pre.AddRange(frame);
@@ -488,6 +491,9 @@ public sealed class ManualRecorder
             _tracker.DidCut(cut);
             _since = 0;
             OnPiece?.Invoke(_id, piece);
+            _sent = true;
+            _buf.RemoveRange(0, cut);   // the piece went to recognition: keep only the rest
+            _tracker.Reset();
         }
         else if (_since >= PartialEvery)
         {
@@ -503,6 +509,7 @@ public sealed class ManualRecorder
     public void Start(int id)
     {
         _id = id;
+        _sent = false;
         _buf.Clear(); _buf.AddRange(_pre); _buf.AddRange(_pending);
         _pre.Clear(); _pending.Clear();
         _since = 0;
@@ -518,12 +525,18 @@ public sealed class ManualRecorder
         _pending.Clear();
         int start = _tracker.PieceStart;
         var tail = start < _buf.Count ? _buf.GetRange(start, _buf.Count - start).ToArray() : Array.Empty<float>();
-        bool piecesSent = start > 0;
+        bool piecesSent = _sent;
         bool hasVoice = !piecesSent || _tracker.TailHasVoice;   // without pieces the whole recording is the tail
         _buf.Clear();
         _tracker.Reset();
         return (tail, hasVoice);
     }
 
-    public void Cancel() { _rec = false; _buf.Clear(); _tracker.Reset(); }
+    public void Cancel()
+    {
+        _rec = false;
+        _detector = new VoiceDetector();
+        _pre.Clear(); _pending.Clear(); _buf.Clear();
+        _tracker.Reset();
+    }
 }

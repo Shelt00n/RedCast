@@ -18,6 +18,8 @@ struct Provider: Identifiable, Hashable {
 
 enum Providers {
     static let all: [Provider] = [
+        Provider(id: "venice", title: "Venice AI — API (расходует кредиты)", baseURL: "https://api.venice.ai/api/v1",
+                 keyHint: "venice.ai → Settings → API. Для снимков выберите модель с поддержкой изображений."),
         Provider(id: "openai", title: "ChatGPT — OpenAI API (ключ)", baseURL: "https://api.openai.com/v1",
                  keyHint: "Ключ: platform.openai.com → API keys. Оплата по факту, отдельно от подписки ChatGPT Plus.",
                  maxCompletionTokens: true, reasoning: true),
