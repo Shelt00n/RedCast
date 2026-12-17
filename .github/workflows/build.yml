@@ -94,10 +94,41 @@ jobs:
           Copy-Item windows/README.md out/RedCast/README.md
           Compress-Archive -Path out/RedCast -DestinationPath RedCast-Windows.zip
 
+      # The installer packs an uncompressed RedCast.exe: its LZMA2 then compresses far better than
+      # the single-file deflate. The zip (used by the in-app updater) keeps the compressed exe.
+      - name: Installer
+        shell: pwsh
+        run: |
+          dotnet publish windows/RedCast.csproj -c Release -o out/setup -p:EnableCompressionInSingleFile=false
+          Copy-Item windows/README.md out/setup/README.md
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $v = ([xml](Get-Content windows/RedCast.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          & $iscc /Q "/DAppVersion=$v" "/DSourceDir=$PWD\out\setup" "/DOutputDir=$PWD" installer\RedCast.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed ($LASTEXITCODE)" }
+          Get-Item RedCast-Setup.exe, RedCast-Windows.zip | ForEach-Object { "{0}: {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - name: Installer test (install → files → uninstall)
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\RedCast Test"
+          $p = Start-Process RedCast-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=`"$dir`"",'/TASKS=""' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup failed ($($p.ExitCode))" }
+          foreach ($f in 'RedCast.exe','RedCast.files','runtimes\vulkan\win-x64\ggml-vulkan-whisper.dll') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $f" }
+          }
+          $u = Get-ChildItem $dir -Filter 'unins*.exe' | Select-Object -First 1
+          $p = Start-Process $u.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Start-Sleep -Seconds 3
+          if (Test-Path (Join-Path $dir 'RedCast.exe')) { throw "RedCast.exe left after uninstall" }
+          "install / uninstall OK"
+
       - uses: actions/upload-artifact@v7
         with:
           name: RedCast-Windows
-          path: RedCast-Windows.zip
+          path: |
+            RedCast-Windows.zip
+            RedCast-Setup.exe
 
   release:
     name: GitHub Release
@@ -121,3 +152,4 @@ jobs:
           files: |
             dist/*.zip
             dist/*.dmg
+            dist/*.exe
