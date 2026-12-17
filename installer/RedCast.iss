@@ -1,4 +1,4 @@
-; RedCast for Windows — installer (Inno Setup 6).
+﻿; RedCast for Windows — installer (Inno Setup 6).
 ; Built in CI: iscc /DAppVersion=2.8.3 /DSourceDir=<publish folder> /DOutputDir=<folder> installer\RedCast.iss
 ; The user picks the folder. «Только для меня» (default) installs without admin rights,
 ; so the in-app updater can replace the files; «Для всех» asks for admin rights.
