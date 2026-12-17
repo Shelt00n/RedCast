@@ -19,7 +19,7 @@
     <AssemblyName>RedCast</AssemblyName>
     <RootNamespace>RedCast</RootNamespace>
     <Product>RedCast</Product>
-    <Version>2.8.2</Version>
+    <Version>2.8.3</Version>
     <ApplicationIcon>Assets\redcast.ico</ApplicationIcon>
     <Company>RedCast</Company>
     <Description>RedCast — ИИ-суфлёр для собеседований</Description>
