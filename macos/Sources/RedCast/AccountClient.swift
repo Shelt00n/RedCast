@@ -73,8 +73,12 @@ struct AccountClient: LLMClient {
         try p.run()
         let timer = Task { try await Task.sleep(for: .seconds(12)); if p.isRunning { p.terminate() } }
         defer { timer.cancel() }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        // Off the cooperative pool: these calls block until the CLI exits (up to 12 s).
+        let data = await Task.detached {
+            let d = output.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            return d
+        }.value
         guard p.terminationStatus == 0, google || Self.isChatGPT(String(decoding:data,as:UTF8.self)) else {
             throw LLMError.message("Войдите через \(google ? "Google" : "ChatGPT") в настройках ИИ (\(tool) login).")
         }

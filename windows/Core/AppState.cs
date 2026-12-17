@@ -159,6 +159,8 @@ public sealed class AppState : Observable
     DateTime _questionStartedAt = DateTime.MinValue, _lastInterviewerFinalAt = DateTime.MinValue, _lastMeAt = DateTime.MinValue;
     DateTime? _recSinceInterviewer, _recSinceMe;
     bool _forceAnswerOnNextFinal;
+    /// <summary>The interviewer asked while a chat answer was streaming: answered as soon as that one ends.</summary>
+    (string Text, DateTime Since, double Recognition)? _pendingQuestion;
     DispatcherTimer? _keepAlive;
     DateTime _sessionStart = DateTime.Now;
 
@@ -732,7 +734,13 @@ public sealed class AppState : Observable
         bool force = _forceAnswerOnNextFinal;
         _forceAnswerOnNextFinal = false;
         // A typed question (or its snapshot) is being answered: the call must not replace it.
-        if (!force && (_captureCts != null || (Answers.LastOrDefault() is { Manual: true, IsStreaming: true }))) return;
+        if (!force && (_captureCts != null || (Answers.LastOrDefault() is { Manual: true, IsStreaming: true })))
+        {
+            // Do not replace the chat answer, but do not lose the question either.
+            if (Settings.AutoAnswer && _currentQuestion != null) _pendingQuestion = (_currentQuestion, _questionStartedAt, recognition);
+            return;
+        }
+        _pendingQuestion = null;
         if ((Settings.AutoAnswer || force) && _currentQuestion != null)
             Ask(_currentQuestion, Prompts.Question(Context(_questionStartedAt), _currentQuestion), null, continuing, recognition);
     }
@@ -879,7 +887,12 @@ public sealed class AppState : Observable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (!cts.IsCancellationRequested) ShowScreenError(ex);
+            if (!cts.IsCancellationRequested)
+            {
+                ShowScreenError(ex);
+                if (_captureCts == cts) { _captureCts = null; Note = ""; }
+                AnswerPendingQuestion();
+            }
         }
         finally
         {
@@ -921,6 +934,7 @@ public sealed class AppState : Observable
         StopAnswer();
         Screen.Stop();
         _forceAnswerOnNextFinal = false;
+        _pendingQuestion = null;
         _lastInterviewerFinalAt = DateTime.MinValue;
         Entries.Clear();
         Answers.Clear();
@@ -999,11 +1013,9 @@ public sealed class AppState : Observable
         var native = Settings.Backend == "chatgpt" ? " (" + Settings.EffectiveEffort + ")" : "";
         item.Source = string.Join(" · ", new[] { provider, label, mode + native, format, origin }.Where(x => x.Length > 0));
         var previous = replaceCurrent ? Answers.Take(Math.Max(0, Answers.Count - 1)).ToList() : Answers.ToList();
-        var history = test ? "" : Prompts.History(previous, includeScreen: manual && Screen.Active && (screenText.Length == 0 || Settings.Effort != "low"));
-        var body = history.Length == 0 ? "" : "Предыдущие сообщения чата:\n" + history + "\n\n";
-        if (!manual)
-            body += "Профиль: " + Settings.Resume + "\nВакансия: " + Settings.JobDescription + "\nТермины: " + Settings.Vocabulary + "\n";
-        body += prompt;
+        // Chat history only for questions typed in the chat: a live answer has the transcript as context.
+        var history = test || !manual ? "" : Prompts.History(previous, includeScreen: Screen.Active && (screenText.Length == 0 || Settings.Effort != "low"));
+        var body = (history.Length == 0 ? "" : "Предыдущие сообщения чата:\n" + history + "\n\n") + prompt;
         // Older answers fold into one line so the new one gets the whole window.
         foreach (var a in Answers) { a.IsExpanded = false; a.IsCurrent = false; }
         var idx = replaceCurrent && _currentAnswerId != null ? Answers.ToList().FindIndex(a => a.Id == _currentAnswerId) : -1;
@@ -1063,6 +1075,7 @@ public sealed class AppState : Observable
                     item.IsStreaming = false;
                     if (item.Text.Length == 0 && !cts.IsCancellationRequested) item.Error = "Пустой ответ. Проверьте модель и лимит.";
                     OnChanged(nameof(PhaseTitle));
+                    AnswerPendingQuestion();
                 });
             }
             catch (OperationCanceledException) { }
@@ -1075,9 +1088,18 @@ public sealed class AppState : Observable
                     item.IsStreaming = false;
                     item.Error = ex.Message;
                     OnChanged(nameof(PhaseTitle));
+                    AnswerPendingQuestion();
                 });
             }
         });
+    }
+
+    void AnswerPendingQuestion()
+    {
+        if (_pendingQuestion is not { } p || _captureCts != null) return;
+        _pendingQuestion = null;
+        if (!IsListening || (DateTime.Now - p.Since).TotalSeconds > 120) return;
+        Ask(p.Text, Prompts.Question(Context(p.Since), p.Text), null, false, p.Recognition);
     }
 
     // MARK: - History

@@ -205,7 +205,7 @@ public sealed class Transcriber : IDisposable
             await foreach (var seg in proc.ProcessAsync(samples, ct))
             {
                 if (!string.IsNullOrEmpty(seg.Language)) detected ??= seg.Language;
-                var t = Clean(seg.Text);
+                var t = StripPhantomTail(Clean(seg.Text));
                 if (t.Length == 0 || IsHallucination(t)) continue;
                 if (sb.Length > 0) sb.Append(' ');
                 sb.Append(t);
@@ -302,6 +302,19 @@ public sealed class Transcriber : IDisposable
         "you", "thank you", "thanks", "bye", "okay", "ok", "so", "uh", "um", "hmm", "mm",
         "thank you for watching", "спасибо за внимание", "дякую", "аплодисменты", "смех", "музыка", "дякую за увагу",
     };
+
+    static readonly char[] SentenceMarks = { '.', '!', '?', '…' };
+
+    /// <summary>«Объясни индексы. Спасибо за просмотр!» → «Объясни индексы.»: Whisper's outro is cut off the real phrase.</summary>
+    public static string StripPhantomTail(string text)
+    {
+        var trimmed = text.Trim().TrimEnd(SentenceMarks);
+        int cut = trimmed.LastIndexOfAny(SentenceMarks);
+        if (cut < 0) return text;
+        var last = trimmed[(cut + 1)..].Trim().ToLowerInvariant();
+        if (last.Length == 0 || !Phantom.Any(last.StartsWith)) return text;
+        return trimmed[..(cut + 1)];
+    }
 
     static bool IsHallucination(string text)
     {

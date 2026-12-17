@@ -283,7 +283,7 @@ actor Transcriber {
             let text = results
                 .flatMap { $0.segments }
                 .filter { !($0.noSpeechProb > 0.6 && $0.avgLogprob < -0.8) }
-                .map { Self.clean($0.text) }
+                .map { Self.stripPhantomTail(Self.clean($0.text)) }
                 .filter { !$0.isEmpty && !Self.isHallucination($0) }
                 .joined(separator: " ")
             return Decoded(text: Self.collapseRepeats(text.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -367,6 +367,19 @@ actor Transcriber {
         "thank you for watching", "спасибо за внимание", "дякую", "аплодисменты", "смех", "музыка",
         "дякую за увагу",
     ]
+
+    /// «Объясни индексы. Спасибо за просмотр!» → «Объясни индексы.»: Whisper's outro is cut off the real phrase.
+    static func stripPhantomTail(_ text: String) -> String {
+        let marks = CharacterSet(charactersIn: ".!?…")
+        var body = text.trimmingCharacters(in: .whitespaces)
+        var trimmed = body
+        while trimmed.last.map({ String($0).rangeOfCharacter(from: marks) != nil }) == true { trimmed.removeLast() }
+        guard let cut = trimmed.rangeOfCharacter(from: marks, options: .backwards) else { return text }
+        let last = trimmed[cut.upperBound...].trimmingCharacters(in: .whitespaces).lowercased()
+        guard !last.isEmpty, phantom.contains(where: { last.hasPrefix($0) }) else { return text }
+        body = String(trimmed[..<cut.upperBound])
+        return body
+    }
 
     static func isHallucination(_ text: String) -> Bool {
         let t = text.lowercased()

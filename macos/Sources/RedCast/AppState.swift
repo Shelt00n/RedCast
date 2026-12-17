@@ -152,6 +152,8 @@ final class AppState: ObservableObject {
     private var lastInterviewerFinalAt = Date.distantPast
     private var lastMeSpeechAt = Date.distantPast
     private var forceAnswerOnNextFinal = false
+    /// The interviewer asked while a chat answer was streaming: answered as soon as that one ends.
+    private var pendingQuestion: (text: String, since: Date, recognition: Double)?
     private var keepAlive: Timer?
     private var sessionStart = Date()
     private var utterances: [Speaker: Utterance] = [:]
@@ -662,7 +664,12 @@ final class AppState: ObservableObject {
         }
         let force = forceAnswerOnNextFinal
         forceAnswerOnNextFinal = false
-        if !force && (captureTask != nil || (answers.last?.manual == true && answers.last?.isStreaming == true)) { return }
+        if !force && (captureTask != nil || (answers.last?.manual == true && answers.last?.isStreaming == true)) {
+            // Do not replace the chat answer, but do not lose the question either.
+            if settings.autoAnswer, let q = currentQuestion { pendingQuestion = (q, questionStartedAt, recognition) }
+            return
+        }
+        pendingQuestion = nil
         if settings.autoAnswer || force, let q = currentQuestion {
             ask(question: q, prompt: Prompts.question(context: context(before: questionStartedAt), question: q),
                 recognition: recognition, replaceCurrent: continuing)
@@ -722,7 +729,11 @@ final class AppState: ObservableObject {
                 } catch is CancellationError {
                     return
                 } catch {
-                    if !Task.isCancelled { showScreenError(error) }
+                    if !Task.isCancelled {
+                        showScreenError(error)
+                        captureTask = nil
+                        answerPendingQuestion()
+                    }
                 }
             }
         } else {
@@ -756,6 +767,7 @@ final class AppState: ObservableObject {
         stopAnswer()
         screen.stop()
         forceAnswerOnNextFinal = false
+        pendingQuestion = nil
         lastInterviewerFinalAt = .distantPast
         entries.removeAll()
         answers.removeAll()
@@ -847,12 +859,9 @@ final class AppState: ObservableObject {
         let native = settings.backend == .chatGPT ? " (" + settings.effectiveEffort + ")" : ""
         item.source = [provider, label, mode + native, format, origin].filter { !$0.isEmpty }.joined(separator:" · ")
         let previous = replaceCurrent ? Array(answers.dropLast()) : answers
-        let history = test ? "" : Prompts.history(previous, includeScreen:manual && screen.active && (screenText.isEmpty || settings.effort != "low"))
-        var body = history.isEmpty ? "" : "Предыдущие сообщения чата:\n\(history)\n\n"
-        if !manual {
-            body += "Профиль: \(settings.resume)\nВакансия: \(settings.jobDescription)\nТермины: \(settings.vocabulary)\n"
-        }
-        body += prompt
+        // Chat history only for questions typed in the chat: a live answer has the transcript as context.
+        let history = test || !manual ? "" : Prompts.history(previous, includeScreen:screen.active && (screenText.isEmpty || settings.effort != "low"))
+        let body = (history.isEmpty ? "" : "Предыдущие сообщения чата:\n\(history)\n\n") + prompt
         item.recognitionSeconds = recognition
         // Older answers fold into one line so the new one gets the whole window.
         for i in answers.indices { answers[i].expanded = false }
@@ -908,6 +917,15 @@ final class AppState: ObservableObject {
         guard let idx = answers.firstIndex(where: { $0.id == id }), answers[idx].isStreaming else { return }
         answers[idx].isStreaming = false
         answers[idx].error = error ?? (answers[idx].text.isEmpty ? "Пустой ответ. Проверьте модель и лимит." : nil)
+        answerPendingQuestion()
+    }
+
+    private func answerPendingQuestion() {
+        guard let p = pendingQuestion, captureTask == nil else { return }
+        pendingQuestion = nil
+        guard isListening, Date().timeIntervalSince(p.since) < 120 else { return }
+        ask(question: p.text, prompt: Prompts.question(context: context(before: p.since), question: p.text),
+            recognition: p.recognition, replaceCurrent: false)
     }
 
     // MARK: - History

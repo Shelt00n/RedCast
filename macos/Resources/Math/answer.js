@@ -16,7 +16,7 @@ function formula(parent, src, display) {
   } catch { el.textContent=src.trim();el.classList.add("bad"); }
 }
 function inline(parent,text) {
-  const re=/\x60([^\x60]+)\x60|\\\((.+?)\\\)|(?<!\\)\$([^\n$]+?)\$|\*\*([^*]+)\*\*|__([^_]+)__/g;
+  const re=/\x60([^\x60]+)\x60|\\\((.+?)\\\)|(?<![\\\w$])\$(?=[^\s$])([^\n$]*?[^\s\\$])\$(?!\d)|\*\*([^*]+)\*\*|__([^_]+)__/g;
   let at=0;
   for (const m of text.matchAll(re)) {
     parent.append(text.slice(at,m.index));

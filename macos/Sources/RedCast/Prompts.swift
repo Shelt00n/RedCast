@@ -51,17 +51,31 @@ enum Prompts {
         ```
         Используй только проверенные числовые точки, достаточно частые для кривой. Разрывы разделяй на разные серии. Не вставляй HTML и JavaScript.
         """#,
-        s.answerLanguage.instruction, s.depth.rule, strategy(effort:s.effort, depth:s.depth)]
+        interviewRole, s.answerLanguage.instruction, s.depth.rule, strategy(effort:s.effort, depth:s.depth)]
         let custom = s.answerFormat.trimmingCharacters(in: .whitespacesAndNewlines)
         if !custom.isEmpty { parts.append("Пользовательский стиль (при конфликте важнее текущий запрос и выбранная длина): " + custom) }
-        if !s.extraInstructions.isEmpty { parts.append("Пожелания пользователя: " + s.extraInstructions) }
+        let extra = s.extraInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extra.isEmpty { parts.append("Пожелания пользователя: " + extra) }
+        // Resume, vacancy and terms are the same for every question: here they stay in the prompt cache.
+        let resume = s.resume.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resume.isEmpty { parts.append("<resume>\n\(resume)\n</resume>") }
+        let job = s.jobDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !job.isEmpty { parts.append("<vacancy>\n\(job)\n</vacancy>") }
+        let terms = s.vocabulary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !terms.isEmpty { parts.append("Термины, которые могут прозвучать в разговоре: " + terms) }
         return parts.joined(separator: "\n\n")
     }
+    static let interviewRole = "Реплики с пометкой «Интервьюер» приходят из автоматической расшифровки живого собеседования (русский, украинский, иногда английский). В расшифровке бывают ошибки: термины часто записаны кириллицей на слух («куборнетис» — Kubernetes, «рест» — REST). Восстанавливай смысл по контексту, вакансии и списку терминов, не переспрашивай. На такую реплику отвечай как незаметный суфлёр кандидата: от первого лица, так, чтобы ответ можно было сразу произнести вслух. Отвечай только на последнюю реплику интервьюера, более ранние уже обсуждены. Опирайся на резюме кандидата и не выдумывай компаний, проектов и цифр, которых там нет; если опыта нет, дай общий профессиональный ответ. Без вступлений, повторения вопроса и дисклеймеров. Если реплика не вопрос и не задача (приветствие, рассказ о компании, small talk), ответь одной короткой уместной репликой."
     static func question(context: String, question: String) -> String {
-        "Контекст разговора:\n\(context)\nИнтервьюер: \(question)\nПредложи естественную реплику от первого лица. Восстанови термины по смыслу. Не выдумывай опыт."
+        var out = ""
+        if !context.isEmpty { out += "Ход разговора — только для контекста, на эти реплики уже не отвечай:\n\(context)\n\n" }
+        return out + "Новая реплика интервьюера (ответь на неё):\n«\(question)»"
     }
     static func mine(context: String, text: String) -> String {
-        "Контекст разговора:\n\(context)\nМоя речь: \(text)\nОтветь на вопрос или помоги продолжить мою мысль."
+        var out = ""
+        if !context.isEmpty { out += "Ход разговора — только для контекста:\n\(context)\n\n" }
+        return out + "Это сказал сам кандидат (запись его микрофона): «\(text)»\n" +
+            "Если это вопрос или задача (кандидат повторил вопрос интервьюера), подскажи ответ. Если это начало ответа кандидата, помоги продолжить и усилить его."
     }
     static func history(_ items: [AnswerItem], budget: Int = 24000, includeScreen: Bool = true) -> String {
         var left = budget

@@ -207,7 +207,9 @@ final class AppSettings: ObservableObject {
     @Published var showInDock: Bool { didSet { d.set(showInDock, forKey: "showInDock") } }
 
     private init() {
-        let savedBackend = Backend(rawValue: d.string(forKey: "backend") ?? "") ?? .chatGPT
+        // New install: ChatGPT through Codex only if Codex is installed, otherwise the Claude API as before.
+        let savedBackend = Backend(rawValue: d.string(forKey: "backend") ?? "")
+            ?? (AccountClient(backend: .chatGPT).executable != nil ? .chatGPT : .api)
         backend = savedBackend
         providerKey = savedBackend.provider.flatMap { Keychain.load(account: Self.keyAccount($0)) } ?? ""
         providerModels = d.dictionary(forKey: "providerModels") as? [String: String] ?? [:]

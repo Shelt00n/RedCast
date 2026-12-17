@@ -137,8 +137,9 @@ public static class Markdown
         }
     }
 
-    // `code`, \( formula \), $formula$, **bold**, __bold__
-    static readonly Regex Token = new(@"`([^`]+)`|\\\((.+?)\\\)|(?<!\\)\$([^\n$]+?)\$|\*\*([^*]+)\*\*|__([^_]+)__", RegexOptions.Compiled);
+    // `code`, \( formula \), $formula$, **bold**, __bold__. «$5 и $10» is money, not a formula:
+    // the $ pair must hug the formula (no space inside) and the closing $ must not precede a digit.
+    static readonly Regex Token = new(@"`([^`]+)`|\\\((.+?)\\\)|(?<![\\\w$])\$(?=[^\s$])([^\n$]*?[^\s\\$])\$(?!\d)|\*\*([^*]+)\*\*|__([^_]+)__", RegexOptions.Compiled);
 
     static void AddInline(InlineCollection inlines, string text, bool bold, double size)
     {

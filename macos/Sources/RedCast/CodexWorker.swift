@@ -39,9 +39,16 @@ final class CodexWorker: @unchecked Sendable {
     let folder: URL
     let created = Date()
 
+    /// /usr/bin/python3 is only a stub until Command Line Tools or Xcode are installed:
+    /// running it would pop up the installer, so look for the real interpreter behind it.
     static var installed: Bool {
-        Bundle.main.url(forResource:"account_bridge", withExtension:"py") != nil &&
-        FileManager.default.isExecutableFile(atPath:"/usr/bin/python3")
+        guard Bundle.main.url(forResource:"account_bridge", withExtension:"py") != nil,
+              FileManager.default.isExecutableFile(atPath:"/usr/bin/python3") else { return false }
+        let fm = FileManager.default
+        if fm.isExecutableFile(atPath:"/Library/Developer/CommandLineTools/usr/bin/python3") { return true }
+        let apps = (try? fm.contentsOfDirectory(atPath:"/Applications")) ?? []
+        return apps.contains { $0.hasPrefix("Xcode") && $0.hasSuffix(".app")
+            && fm.isExecutableFile(atPath:"/Applications/\($0)/Contents/Developer/usr/bin/python3") }
     }
 
     init(_ client: AccountClient, mode: String) throws {
@@ -125,6 +132,8 @@ final class CodexWorker: @unchecked Sendable {
                 }
                 if event.done == true { return true }
             }
+            // The bridge died before a turn was submitted (Python missing or broken): use `codex exec`.
+            if !started && !received { return false }
             throw LLMError.message("Связь с Codex прервалась. Повторите вопрос.")
         } onCancel: { self.stop() }
     }

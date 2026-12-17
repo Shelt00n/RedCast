@@ -117,7 +117,7 @@ public sealed class AppSettings : Observable
     }
 
     // Claude
-    string _backend = "chatgpt";
+    string _backend = "api";
     public string Backend
     {
         get => _backend;
@@ -358,7 +358,12 @@ public sealed class AppSettings : Observable
             // Broken file → defaults, but keep a copy instead of overwriting it with the next Save().
             try { File.Copy(FilePath, FilePath + ".broken", overwrite: true); } catch { }
         }
-        return new AppSettings { SpeechLanguageAuto27 = true };
+        // New install: ChatGPT through Codex only if Codex is installed, otherwise the Claude API as before.
+        return new AppSettings
+        {
+            SpeechLanguageAuto27 = true,
+            Backend = new AccountClient("chatgpt").Executable != null ? "chatgpt" : "api",
+        };
     }
 
     public void Save()

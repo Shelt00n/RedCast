@@ -436,7 +436,7 @@ struct AnswerSettings: View {
             }
         }
 
-        SettingsCard(title: "Профиль", footer: "Ответы опираются на ваш реальный опыт. Резюме и вакансия добавляются к вопросам из разговора.") {
+        SettingsCard(title: "Профиль", footer: "Ответы опираются на ваш реальный опыт. Резюме и вакансия кэшируются у модели и не замедляют ответы.") {
             editor("Резюме", text: $settings.resume, height: 110, importable: true)
             editor("Вакансия", text: $settings.jobDescription, height: 80, importable: true)
             editor("Дополнительно о себе", text: $settings.extraInstructions, height: 50, importable: false,

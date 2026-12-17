@@ -596,7 +596,7 @@
                                         <TextBlock Style="{StaticResource Label}" Text="Дополнительно о себе"/>
                                         <TextBox Text="{Binding Settings.ExtraInstructions, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" TextWrapping="Wrap"
                                                  Height="54" VerticalContentAlignment="Top" Tag="Грейд, что подчеркнуть, о чём не говорить…"/>
-                                        <TextBlock Style="{StaticResource Hint}" Text="Ответы опираются на ваш реальный опыт. Резюме и вакансия добавляются к вопросам из разговора."/>
+                                        <TextBlock Style="{StaticResource Hint}" Text="Ответы опираются на ваш реальный опыт. Резюме и вакансия кэшируются у модели и не замедляют ответы."/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

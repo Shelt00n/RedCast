@@ -54,19 +54,27 @@ public static class Prompts
 
     public static string System(AppSettings s)
     {
-        var parts = new List<string> { Base, s.AnswerLanguageInstruction, DepthRule(s.Depth), Strategy(s.Effort, s.Depth) };
+        var parts = new List<string> { Base, InterviewRole, s.AnswerLanguageInstruction, DepthRule(s.Depth), Strategy(s.Effort, s.Depth) };
         var custom = (s.AnswerFormat ?? "").Trim();
         if (custom.Length > 0) parts.Add("Пользовательский стиль (при конфликте важнее текущий запрос и выбранная длина): " + custom);
-        if (!string.IsNullOrEmpty(s.ExtraInstructions)) parts.Add("Пожелания пользователя: " + s.ExtraInstructions);
+        if (!string.IsNullOrWhiteSpace(s.ExtraInstructions)) parts.Add("Пожелания пользователя: " + s.ExtraInstructions.Trim());
+        // Resume, vacancy and terms are the same for every question: here they stay in the prompt cache.
+        if (!string.IsNullOrWhiteSpace(s.Resume)) parts.Add("<resume>\n" + s.Resume.Trim() + "\n</resume>");
+        if (!string.IsNullOrWhiteSpace(s.JobDescription)) parts.Add("<vacancy>\n" + s.JobDescription.Trim() + "\n</vacancy>");
+        if (!string.IsNullOrWhiteSpace(s.Vocabulary)) parts.Add("Термины, которые могут прозвучать в разговоре: " + s.Vocabulary.Trim());
         return string.Join("\n\n", parts);
     }
 
+    public const string InterviewRole = "Реплики с пометкой «Интервьюер» приходят из автоматической расшифровки живого собеседования (русский, украинский, иногда английский). В расшифровке бывают ошибки: термины часто записаны кириллицей на слух («куборнетис» — Kubernetes, «рест» — REST). Восстанавливай смысл по контексту, вакансии и списку терминов, не переспрашивай. На такую реплику отвечай как незаметный суфлёр кандидата: от первого лица, так, чтобы ответ можно было сразу произнести вслух. Отвечай только на последнюю реплику интервьюера, более ранние уже обсуждены. Опирайся на резюме кандидата и не выдумывай компаний, проектов и цифр, которых там нет; если опыта нет, дай общий профессиональный ответ. Без вступлений, повторения вопроса и дисклеймеров. Если реплика не вопрос и не задача (приветствие, рассказ о компании, small talk), ответь одной короткой уместной репликой.";
+
     public static string Question(string context, string question) =>
-        "Контекст разговора:\n" + context + "\nИнтервьюер: " + question +
-        "\nПредложи естественную реплику от первого лица. Восстанови термины по смыслу. Не выдумывай опыт.";
+        (context.Length > 0 ? "Ход разговора — только для контекста, на эти реплики уже не отвечай:\n" + context + "\n\n" : "") +
+        "Новая реплика интервьюера (ответь на неё):\n«" + question + "»";
 
     public static string Mine(string context, string text) =>
-        "Контекст разговора:\n" + context + "\nМоя речь: " + text + "\nОтветь на вопрос или помоги продолжить мою мысль.";
+        (context.Length > 0 ? "Ход разговора — только для контекста:\n" + context + "\n\n" : "") +
+        "Это сказал сам кандидат (запись его микрофона): «" + text + "»\n" +
+        "Если это вопрос или задача (кандидат повторил вопрос интервьюера), подскажи ответ. Если это начало ответа кандидата, помоги продолжить и усилить его.";
 
     /// <summary>Earlier questions and answers of this chat, newest kept first when the budget runs out.</summary>
     public static string History(IEnumerable<AnswerItem> items, int budget = 24000, bool includeScreen = true)

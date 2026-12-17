@@ -10,6 +10,21 @@ struct ScreenFrame: Sendable {
     let text: String
     let time: Date
     let display: CGDirectDisplayID
+    var signature: [UInt8] = []
+
+    /// A small grey thumbnail: equal thumbnails mean the screen did not change, so no new JPEG or OCR is needed.
+    static func signature(_ image: CGImage) -> [UInt8] {
+        let w = 160, h = 90
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        let ok = pixels.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return ok ? pixels : []
+    }
 
     static func read(_ image: CGImage, id: CGDirectDisplayID, fastImage: Bool) throws -> Self {
         let data = NSMutableData()
@@ -54,9 +69,9 @@ final class ScreenContext: ObservableObject {
         observer = Task {
             while !Task.isCancelled {
                 do {
-                    let frame = try await Self.capture(id)
+                    let frame = try await Self.capture(id, unless: frames.last?.signature)
                     guard generation == token else { return }
-                    if frames.last?.text != frame.text || frames.last?.jpeg != frame.jpeg {
+                    if let frame, frames.last?.text != frame.text || frames.last?.jpeg != frame.jpeg {
                         frames.append(frame)
                         if frames.count > 6 { frames.removeFirst() }
                     }
@@ -95,11 +110,12 @@ final class ScreenContext: ObservableObject {
         let pointer = NSEvent.mouseLocation
         let current = NSScreen.screens.first { NSMouseInRect(pointer,$0.frame,false) } ?? NSScreen.main
         guard let id = display ?? current.flatMap(Self.id) else { throw LLMError.message("Экран недоступен.") }
-        let frame = try await Self.capture(id, fastImage:fastImage)
+        guard let frame = try await Self.capture(id, fastImage:fastImage) else { throw LLMError.message("Экран недоступен.") }
         guard token == generation else { throw CancellationError() }
         return frame
     }
-    private static func capture(_ id: CGDirectDisplayID, fastImage: Bool = false) async throws -> ScreenFrame {
+    /// nil when the screen still matches `unless` (the last kept frame's signature).
+    private static func capture(_ id: CGDirectDisplayID, fastImage: Bool = false, unless previous: [UInt8]? = nil) async throws -> ScreenFrame? {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly:true)
         guard let display = content.displays.first(where: { $0.displayID == id }) else {
             throw LLMError.message("Дисплей отключён. Выберите другой экран.")
@@ -113,6 +129,12 @@ final class ScreenContext: ObservableObject {
         config.showsCursor = false
         let cg = try await SCScreenshotManager.captureImage(contentFilter:filter, configuration:config)
         try Task.checkCancellation()
-        return try await Task.detached(priority:.utility) { try ScreenFrame.read(cg,id:id,fastImage:fastImage) }.value
+        return try await Task.detached(priority:.utility) { () throws -> ScreenFrame? in
+            let signature = ScreenFrame.signature(cg)
+            if let previous, !signature.isEmpty, signature == previous { return nil }
+            var frame = try ScreenFrame.read(cg,id:id,fastImage:fastImage)
+            frame.signature = signature
+            return frame
+        }.value
     }
 }
